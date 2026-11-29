@@ -1,4 +1,4 @@
-//orchestrates open-loop load generation, worker pools, and metrics snapshots.
+// Package runner orchestrates open-loop load generation, worker pools, and metrics snapshots.
 package runner
 
 import (
@@ -15,13 +15,17 @@ import (
 	"github.com/maxout/engine/pkg/api"
 )
 
-const defaultSnapshotInterval = 500 * time.Millisecond
+const (
+	defaultSnapshotInterval = 500 * time.Millisecond
+	maxSchedulerSleep       = 20 * time.Millisecond
+)
 
 // Options configures optional hooks and test overrides for a run.
 type Options struct {
 	RunID            string
 	SnapshotInterval time.Duration
 	OnSnapshot       func(api.Snapshot)
+	OnStep           func(api.StepEvent)
 	DialContext      func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
@@ -81,7 +85,7 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 		}
 	}()
 
-	stoppedByCancel := runOpenLoop(ctx, startedAt, pat, cfg.MaxConcurrency, client, collector, tokens, &activeWorkers, &wg)
+	stoppedByCancel := runOpenLoop(ctx, startedAt, pat, cfg.MaxConcurrency, client, collector, tokens, &activeWorkers, &wg, opts.OnStep)
 
 	close(tokens)
 	wg.Wait()
@@ -112,9 +116,13 @@ func runOpenLoop(
 	tokens chan time.Time,
 	activeWorkers *atomic.Int64,
 	wg *sync.WaitGroup,
+	onStep func(api.StepEvent),
 ) bool {
 	planned := pat.Duration()
+	stepProvider, hasSteps := pat.(pattern.StepProvider)
+	lastStep := 0
 	nextSend := startedAt
+	lastRate := 0.0
 	spawned := 0
 
 	timer := time.NewTimer(0)
@@ -132,6 +140,11 @@ func runOpenLoop(
 		}
 
 		now := time.Now()
+		// If a variable pattern (e.g. spike) jumped up while sleeping, pull nextSend forward.
+		if currentRate := pat.RateAt(now.Sub(startedAt)); currentRate > lastRate && nextSend.After(now) {
+			nextSend = now
+		}
+
 		for !nextSend.After(now) {
 			elapsed := nextSend.Sub(startedAt)
 			if planned > 0 && elapsed >= planned {
@@ -141,6 +154,16 @@ func runOpenLoop(
 			rate := pat.RateAt(elapsed)
 			if rate <= 0 {
 				return false
+			}
+			lastRate = rate
+
+			if hasSteps {
+				if step, stepRPS, ok := stepProvider.StepAt(elapsed); ok && step != lastStep {
+					lastStep = step
+					if onStep != nil {
+						onStep(api.StepEvent{Step: step, TargetRPS: stepRPS})
+					}
+				}
 			}
 
 			select {
@@ -171,6 +194,9 @@ func runOpenLoop(
 			if wait > remaining {
 				wait = remaining
 			}
+		}
+		if wait > maxSchedulerSleep {
+			wait = maxSchedulerSleep
 		}
 
 		timer.Reset(wait)

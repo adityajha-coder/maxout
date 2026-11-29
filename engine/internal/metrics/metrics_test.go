@@ -81,4 +81,3 @@ func TestCollectorErrorKinds(t *testing.T) {
 		t.Fatalf("ErrorKinds = %+v, want all 1", snap.ErrorKinds)
 	}
 }
-

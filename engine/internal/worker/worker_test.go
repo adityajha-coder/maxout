@@ -131,4 +131,3 @@ func TestClientTimeout(t *testing.T) {
 		t.Fatalf("ErrKind = %q, want %q", res.ErrKind, ErrTimeout)
 	}
 }
-

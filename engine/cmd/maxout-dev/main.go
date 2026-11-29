@@ -57,7 +57,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	pat, err := pattern.NewConstant(*rps, *duration)
+	pat, err := pattern.FromConfig(cfg)
 	if err != nil {
 		logger.Error("invalid pattern", "error", err)
 		os.Exit(1)
@@ -91,4 +91,3 @@ func main() {
 	}
 	fmt.Println(string(out))
 }
-

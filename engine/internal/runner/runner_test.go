@@ -216,3 +216,59 @@ func TestRunnerDroppedUnderSaturation(t *testing.T) {
 	}
 }
 
+func TestRunnerEmitsStepEvents(t *testing.T) {
+	ln := newPipeListener()
+	defer func() { _ = ln.Close() }()
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	pat, err := pattern.NewStep(50, 50, 120*time.Millisecond, 360*time.Millisecond)
+	if err != nil {
+		t.Fatalf("NewStep() error = %v", err)
+	}
+
+	cfg := api.RunConfig{
+		Target:         api.TargetConfig{URL: "http://pipe.local", Method: http.MethodGet, TimeoutMS: 2000},
+		MaxConcurrency: 20,
+	}
+
+	var mu sync.Mutex
+	var events []api.StepEvent
+	summary, err := Run(context.Background(), cfg, pat, Options{
+		RunID:       "run-steps",
+		DialContext: ln.DialContext,
+		OnStep: func(ev api.StepEvent) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if summary.Status != api.StatusCompleted {
+		t.Fatalf("Status = %q, want %q", summary.Status, api.StatusCompleted)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []api.StepEvent{
+		{Step: 1, TargetRPS: 50},
+		{Step: 2, TargetRPS: 100},
+		{Step: 3, TargetRPS: 150},
+	}
+	if len(events) != len(want) {
+		t.Fatalf("got %d step events %+v, want %+v", len(events), events, want)
+	}
+	for i := range want {
+		if events[i] != want[i] {
+			t.Fatalf("step event[%d] = %+v, want %+v", i, events[i], want[i])
+		}
+	}
+}
