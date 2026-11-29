@@ -14,7 +14,9 @@ import { Button } from '@/components/ui/button';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { toast } from 'sonner';
 import { api } from '@/lib/api-client';
+import { isTauri, resetEngineInfo } from '@/lib/engine';
 
 const SIDEBAR_KEY = 'maxout.sidebar-open';
 const SIDEBAR_WIDTH_KEY = 'maxout.sidebar-width';
@@ -95,6 +97,54 @@ export default function AppLayout() {
   const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
   const [isResizing, setIsResizing] = useState(false);
   const title = usePageTitle();
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten;
+    let active = true;
+
+    import('@tauri-apps/api/event').then(({ listen }) =>
+      listen('engine-crashed', () => {
+        resetEngineInfo();
+        toast.error('Engine stopped unexpectedly');
+      }).then((fn) => {
+        if (active) {
+          unlisten = fn;
+        } else {
+          fn();
+        }
+      }),
+    );
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten;
+    let active = true;
+
+    import('@tauri-apps/api/event').then(({ listen }) =>
+      listen('engine-crashed', () => {
+        resetEngineInfo();
+        toast.error('Engine stopped unexpectedly');
+      }).then((fn) => {
+        if (active) {
+          unlisten = fn;
+        } else {
+          fn();
+        }
+      })
+    );
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     try {
