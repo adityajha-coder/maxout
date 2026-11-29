@@ -19,6 +19,16 @@ const (
 	histSigFigs  int   = 3
 )
 
+// WindowStats holds aggregated metrics for a single evaluation window.
+type WindowStats struct {
+	Total        int64
+	Errors       int64
+	Dropped      int64
+	P95MS        float64
+	ErrorRatePct float64
+	DroppedPct   float64
+}
+
 // Collector safely aggregates worker Results across concurrent goroutines.
 type Collector struct {
 	mu            sync.Mutex
@@ -31,12 +41,18 @@ type Collector struct {
 	startedAt     time.Time
 	lastSnapAt    time.Time
 	lastSnapTotal int64
+
+	winHist    *hdrhistogram.Histogram
+	winTotal   int64
+	winErrors  int64
+	winDropped int64
 }
 
 // NewCollector creates a metrics Collector anchored at startedAt.
 func NewCollector(startedAt time.Time) *Collector {
 	return &Collector{
 		hist:        hdrhistogram.New(minLatencyUS, maxLatencyUS, histSigFigs),
+		winHist:     hdrhistogram.New(minLatencyUS, maxLatencyUS, histSigFigs),
 		statusCodes: make(map[int]int64),
 		startedAt:   startedAt,
 		lastSnapAt:  startedAt,
@@ -56,13 +72,16 @@ func (c *Collector) Record(res worker.Result) {
 	defer c.mu.Unlock()
 
 	c.total++
+	c.winTotal++
 	_ = c.hist.RecordValue(latencyUS)
+	_ = c.winHist.RecordValue(latencyUS)
 
 	if res.Status > 0 {
 		c.statusCodes[res.Status]++
 	}
 	if res.ErrKind != worker.ErrNone || res.Status >= 400 || res.Status == 0 {
 		c.errors++
+		c.winErrors++
 	}
 
 	switch res.ErrKind {
@@ -81,7 +100,34 @@ func (c *Collector) Record(res worker.Result) {
 func (c *Collector) RecordDropped() {
 	c.mu.Lock()
 	c.dropped++
+	c.winDropped++
 	c.mu.Unlock()
+}
+
+// DrainWindow returns the metrics accumulated in the current evaluation window and resets it.
+func (c *Collector) DrainWindow() WindowStats {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	var p95MS float64
+	if c.winHist.TotalCount() > 0 {
+		p95MS = usToMS(float64(c.winHist.ValueAtQuantile(95)))
+	}
+	attempts := c.winTotal + c.winDropped
+	stats := WindowStats{
+		Total:        c.winTotal,
+		Errors:       c.winErrors,
+		Dropped:      c.winDropped,
+		P95MS:        p95MS,
+		ErrorRatePct: errorRatePct(c.winErrors, c.winTotal),
+		DroppedPct:   errorRatePct(c.winDropped, attempts),
+	}
+
+	c.winHist.Reset()
+	c.winTotal = 0
+	c.winErrors = 0
+	c.winDropped = 0
+	return stats
 }
 
 // Snapshot returns a point-in-time aggregated snapshot of all recorded metrics.

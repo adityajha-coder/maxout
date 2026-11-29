@@ -51,6 +51,19 @@ func FromConfig(cfg api.RunConfig) (Pattern, error) {
 			totalDuration,
 		)
 
+	case "breakpoint":
+		var p api.BreakpointParams
+		if err := decodeStrict(cfg.Pattern.Params, &p); err != nil {
+			return nil, fmt.Errorf("invalid breakpoint pattern params: %w", err)
+		}
+		return NewBreakpoint(
+			p.StartRPS,
+			p.StepRPS,
+			secondsToDuration(p.StepDurationS),
+			p.MaxRPS,
+			totalDuration,
+		)
+
 	default:
 		return nil, fmt.Errorf("unsupported pattern type %q", cfg.Pattern.Type)
 	}
@@ -68,4 +81,3 @@ func decodeStrict(raw json.RawMessage, dst any) error {
 	dec.DisallowUnknownFields()
 	return dec.Decode(dst)
 }
-

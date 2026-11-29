@@ -272,3 +272,54 @@ func TestRunnerEmitsStepEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestRunnerBreakpointStopsOnBreach(t *testing.T) {
+	ln := newPipeListener()
+	defer func() { _ = ln.Close() }()
+
+	// Fail every request once total hits exceed ~60 (happens during step 2+ at 200 RPS).
+	var hits atomic.Int64
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if hits.Add(1) > 40 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	pat, err := pattern.NewBreakpoint(50, 100, 300*time.Millisecond, 500, 5*time.Second)
+	if err != nil {
+		t.Fatalf("NewBreakpoint() error = %v", err)
+	}
+
+	cfg := api.RunConfig{
+		Target:         api.TargetConfig{URL: "http://pipe.local", Method: http.MethodGet, TimeoutMS: 2000},
+		MaxConcurrency: 50,
+		Thresholds:     &api.ThresholdsConfig{P95MS: 500, ErrorRatePct: 5},
+	}
+
+	start := time.Now()
+	summary, err := Run(context.Background(), cfg, pat, Options{
+		RunID:       "run-bp",
+		DialContext: ln.DialContext,
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if summary.Status != api.StatusCompleted {
+		t.Fatalf("Status = %q, want %q", summary.Status, api.StatusCompleted)
+	}
+	if time.Since(start) >= 3*time.Second {
+		t.Fatalf("expected early stop before 5s cap, took %s", time.Since(start))
+	}
+	if summary.MaxSustainableRPS == nil || summary.Breach == nil {
+		t.Fatalf("expected MaxSustainableRPS and Breach to be set, got max=%v breach=%+v", summary.MaxSustainableRPS, summary.Breach)
+	}
+	if summary.Breach.Reason != "error_rate_pct" {
+		t.Fatalf("Breach.Reason = %q, want error_rate_pct", summary.Breach.Reason)
+	}
+}

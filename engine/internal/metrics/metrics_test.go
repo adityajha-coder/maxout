@@ -81,3 +81,39 @@ func TestCollectorErrorKinds(t *testing.T) {
 		t.Fatalf("ErrorKinds = %+v, want all 1", snap.ErrorKinds)
 	}
 }
+
+func TestCollectorDrainWindow(t *testing.T) {
+	base := time.Now()
+	c := NewCollector(base)
+
+	// Window 1: 10 fast 200 OK responses.
+	for range 10 {
+		c.Record(worker.Result{Intended: base, End: base.Add(2 * time.Millisecond), Status: 200})
+	}
+	w1 := c.DrainWindow()
+	if w1.Total != 10 || w1.Errors != 0 || w1.ErrorRatePct != 0 || w1.P95MS > 3 {
+		t.Fatalf("unexpected w1: %+v", w1)
+	}
+
+	// Window 2: 2 slow 500 responses + 1 dropped.
+	c.Record(worker.Result{Intended: base, End: base.Add(200 * time.Millisecond), Status: 500})
+	c.Record(worker.Result{Intended: base, End: base.Add(300 * time.Millisecond), Status: 500})
+	c.RecordDropped()
+
+	w2 := c.DrainWindow()
+	if w2.Total != 2 || w2.Errors != 2 || w2.Dropped != 1 {
+		t.Fatalf("unexpected w2 counts: %+v", w2)
+	}
+	if w2.ErrorRatePct != 100 {
+		t.Fatalf("w2.ErrorRatePct = %v, want 100", w2.ErrorRatePct)
+	}
+	if w2.P95MS < 250 {
+		t.Fatalf("w2.P95MS = %v, want >= 250ms", w2.P95MS)
+	}
+
+	// Empty window after drain.
+	w3 := c.DrainWindow()
+	if w3.Total != 0 || w3.Errors != 0 || w3.Dropped != 0 {
+		t.Fatalf("expected empty w3 after drain, got %+v", w3)
+	}
+}

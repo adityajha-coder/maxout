@@ -186,3 +186,71 @@ func (s *Spike) RateAt(t time.Duration) float64 {
 func (s *Spike) Duration() time.Duration {
 	return s.duration
 }
+
+// Breakpoint ramps load in discrete steps up to MaxRPS for breakpoint discovery.
+type Breakpoint struct {
+	startRPS     float64
+	stepRPS      float64
+	stepDuration time.Duration
+	maxRPS       float64
+	duration     time.Duration
+}
+
+// NewBreakpoint constructs a Breakpoint pattern.
+func NewBreakpoint(startRPS, stepRPS float64, stepDuration time.Duration, maxRPS float64, totalDuration time.Duration) (*Breakpoint, error) {
+	if startRPS <= 0 || stepRPS <= 0 {
+		return nil, fmt.Errorf("start_rps and step_rps must be > 0")
+	}
+	if stepDuration <= 0 {
+		return nil, fmt.Errorf("step_duration must be > 0, got %s", stepDuration)
+	}
+	if maxRPS < startRPS {
+		return nil, fmt.Errorf("max_rps (%v) must be >= start_rps (%v)", maxRPS, startRPS)
+	}
+	if totalDuration < 0 {
+		return nil, fmt.Errorf("duration must be >= 0, got %s", totalDuration)
+	}
+	return &Breakpoint{
+		startRPS:     startRPS,
+		stepRPS:      stepRPS,
+		stepDuration: stepDuration,
+		maxRPS:       maxRPS,
+		duration:     totalDuration,
+	}, nil
+}
+
+// StepDuration returns how long each load step runs before stepping up.
+func (b *Breakpoint) StepDuration() time.Duration {
+	return b.stepDuration
+}
+
+// StepAt returns the 1-based step number and target RPS capped at MaxRPS.
+func (b *Breakpoint) StepAt(t time.Duration) (int, float64, bool) {
+	if t < 0 || (b.duration > 0 && t >= b.duration) {
+		return 0, 0, false
+	}
+	idx := int(t / b.stepDuration)
+	rps := b.startRPS + float64(idx)*b.stepRPS
+	if rps >= b.maxRPS {
+		maxIdx := int((b.maxRPS - b.startRPS) / b.stepRPS)
+		if b.startRPS+float64(maxIdx)*b.stepRPS < b.maxRPS {
+			maxIdx++
+		}
+		return maxIdx + 1, b.maxRPS, true
+	}
+	return idx + 1, rps, true
+}
+
+// RateAt returns the target RPS at elapsed time t.
+func (b *Breakpoint) RateAt(t time.Duration) float64 {
+	_, rps, ok := b.StepAt(t)
+	if !ok {
+		return 0
+	}
+	return rps
+}
+
+// Duration returns the maximum duration cap (0 = open-ended).
+func (b *Breakpoint) Duration() time.Duration {
+	return b.duration
+}

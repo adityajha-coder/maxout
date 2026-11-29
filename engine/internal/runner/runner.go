@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/maxout/engine/internal/breakpoint"
 	"github.com/maxout/engine/internal/metrics"
 	"github.com/maxout/engine/internal/pattern"
 	"github.com/maxout/engine/internal/worker"
@@ -29,7 +30,8 @@ type Options struct {
 	DialContext      func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
-// Run executes a load-test run using an open-loop scheduler until pat finishes or ctx is cancelled.
+// Run executes a load-test run using an open-loop scheduler until pat finishes,
+// breakpoint thresholds breach, or ctx is cancelled.
 func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Options) (api.Summary, error) {
 	if pat == nil {
 		return api.Summary{}, fmt.Errorf("pattern must not be nil")
@@ -49,6 +51,9 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 	}
 	defer client.Close()
 
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+
 	startedAt := time.Now()
 	collector := metrics.NewCollector(startedAt)
 
@@ -57,20 +62,20 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 	var wg sync.WaitGroup
 
 	// Snapshot loop runs independently of the scheduler and stops cleanly on run completion.
-	snapCtx, stopSnaps := context.WithCancel(context.Background())
-	var snapWG sync.WaitGroup
+	auxCtx, stopAux := context.WithCancel(context.Background())
+	var auxWG sync.WaitGroup
 	var seriesMu sync.Mutex
 	series := make([]api.Snapshot, 0)
 
-	snapWG.Add(1)
+	auxWG.Add(1)
 	go func() {
-		defer snapWG.Done()
+		defer auxWG.Done()
 		ticker := time.NewTicker(snapInterval)
 		defer ticker.Stop()
 
 		for {
 			select {
-			case <-snapCtx.Done():
+			case <-auxCtx.Done():
 				return
 			case now := <-ticker.C:
 				rate := pat.RateAt(now.Sub(startedAt))
@@ -85,17 +90,60 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 		}
 	}()
 
-	stoppedByCancel := runOpenLoop(ctx, startedAt, pat, cfg.MaxConcurrency, client, collector, tokens, &activeWorkers, &wg, opts.OnStep)
+	bpPat, isBP := pat.(*pattern.Breakpoint)
+	var ev *breakpoint.Evaluator
+	var bpTriggered atomic.Bool
+	if isBP {
+		thresholds := breakpoint.DefaultThresholds()
+		if cfg.Thresholds != nil {
+			thresholds = *cfg.Thresholds
+		}
+		ev = breakpoint.NewEvaluator(breakpoint.Config{Thresholds: thresholds})
+		evalInterval := breakpoint.EvalInterval(bpPat.StepDuration())
+
+		auxWG.Add(1)
+		go func() {
+			defer auxWG.Done()
+			prevStep, prevRPS, ok := bpPat.StepAt(0)
+			if ok {
+				ev.BeginStep(prevStep, prevRPS)
+			}
+
+			ticker := time.NewTicker(evalInterval)
+			defer ticker.Stop()
+
+			for {
+				select {
+				case <-auxCtx.Done():
+					return
+				case now := <-ticker.C:
+					win := collector.DrainWindow()
+					if prevStep > 0 && ev.Evaluate(prevStep, prevRPS, win) {
+						bpTriggered.Store(true)
+						runCancel()
+						return
+					}
+					if step, rps, ok := bpPat.StepAt(now.Sub(startedAt)); ok && step != prevStep {
+						ev.BeginStep(step, rps)
+						prevStep = step
+						prevRPS = rps
+					}
+				}
+			}
+		}()
+	}
+
+	stoppedByCancel := runOpenLoop(runCtx, startedAt, pat, cfg.MaxConcurrency, client, collector, tokens, &activeWorkers, &wg, opts.OnStep)
 
 	close(tokens)
 	wg.Wait()
 
-	stopSnaps()
-	snapWG.Wait()
+	stopAux()
+	auxWG.Wait()
 
 	finishedAt := time.Now()
 	status := api.StatusCompleted
-	if stoppedByCancel {
+	if stoppedByCancel && !bpTriggered.Load() {
 		status = api.StatusStopped
 	}
 
@@ -103,7 +151,15 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 	finalSeries := append([]api.Snapshot(nil), series...)
 	seriesMu.Unlock()
 
-	return collector.Summary(opts.RunID, status, finishedAt, finalSeries), nil
+	summary := collector.Summary(opts.RunID, status, finishedAt, finalSeries)
+	if isBP {
+		completedWithoutBreach := status == api.StatusCompleted && !bpTriggered.Load()
+		maxRPS, breach := ev.Result(completedWithoutBreach)
+		summary.MaxSustainableRPS = &maxRPS
+		summary.Breach = breach
+	}
+
+	return summary, nil
 }
 
 func runOpenLoop(

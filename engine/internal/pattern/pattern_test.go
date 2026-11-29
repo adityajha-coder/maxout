@@ -184,6 +184,15 @@ func TestFromConfig(t *testing.T) {
 			wantRPS:  400,
 		},
 		{
+			name: "breakpoint",
+			cfg: api.RunConfig{
+				DurationS: 30,
+				Pattern:   api.PatternConfig{Type: "breakpoint", Params: json.RawMessage(`{"start_rps":50,"step_rps":50,"step_duration_s":10,"max_rps":120}`)},
+			},
+			sampleAt: 25 * time.Second,
+			wantRPS:  120,
+		},
+		{
 			name: "unknown type",
 			cfg: api.RunConfig{
 				DurationS: 10,

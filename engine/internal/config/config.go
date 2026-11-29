@@ -55,6 +55,11 @@ func Validate(cfg *api.RunConfig) error {
 		if cfg.Thresholds.ErrorRatePct < 0 || cfg.Thresholds.ErrorRatePct > 100 {
 			return fmt.Errorf("thresholds.error_rate_pct must be between 0 and 100")
 		}
+	} else if cfg.Pattern.Type == PatternBreakpoint {
+		cfg.Thresholds = &api.ThresholdsConfig{
+			P95MS:        500,
+			ErrorRatePct: 1.0,
+		}
 	}
 
 	return validatePattern(cfg.Pattern)
