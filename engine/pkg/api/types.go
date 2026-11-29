@@ -143,3 +143,49 @@ type Summary struct {
 	Breach            *Breach       `json:"breach,omitempty"`
 	Series            []Snapshot    `json:"series"`
 }
+
+// HealthResponse is returned by GET /health.
+type HealthResponse struct {
+	Status  string `json:"status"`
+	Version string `json:"version"`
+}
+
+// ErrorDetail carries a machine-readable error code and message.
+type ErrorDetail struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// ErrorResponse is the standard JSON error envelope.
+type ErrorResponse struct {
+	Error ErrorDetail `json:"error"`
+}
+
+// CreateRunResponse is returned by POST /runs on 201 Created.
+type CreateRunResponse struct {
+	ID string `json:"id"`
+}
+
+// RunListItem represents a run entry returned by GET /runs.
+type RunListItem struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Status     RunStatus  `json:"status"`
+	TargetURL  string     `json:"target_url"`
+	Pattern    string     `json:"pattern"`
+	StartedAt  time.Time  `json:"started_at"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	AvgRPS     float64    `json:"avg_rps,omitempty"`
+	P95MS      float64    `json:"p95_ms,omitempty"`
+}
+
+// RunDetails is returned by GET /runs/{id}.
+type RunDetails struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Status    RunStatus `json:"status"`
+	Config    RunConfig `json:"config"`
+	StartedAt time.Time `json:"started_at"`
+	Summary   *Summary  `json:"summary,omitempty"`
+	Error     string    `json:"error,omitempty"`
+}

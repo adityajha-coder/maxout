@@ -101,4 +101,3 @@ func TestEvalInterval(t *testing.T) {
 		t.Fatalf("EvalInterval(40ms) = %s, want 50ms", got)
 	}
 }
-

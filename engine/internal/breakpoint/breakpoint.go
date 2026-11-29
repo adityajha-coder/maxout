@@ -164,4 +164,3 @@ func (e *Evaluator) checkBreachLocked(win metrics.WindowStats) (string, float64,
 	}
 	return "", 0, false
 }
-
