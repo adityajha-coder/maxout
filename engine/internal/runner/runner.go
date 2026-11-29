@@ -1,0 +1,210 @@
+//orchestrates open-loop load generation, worker pools, and metrics snapshots.
+package runner
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/maxout/engine/internal/metrics"
+	"github.com/maxout/engine/internal/pattern"
+	"github.com/maxout/engine/internal/worker"
+	"github.com/maxout/engine/pkg/api"
+)
+
+const defaultSnapshotInterval = 500 * time.Millisecond
+
+// Options configures optional hooks and test overrides for a run.
+type Options struct {
+	RunID            string
+	SnapshotInterval time.Duration
+	OnSnapshot       func(api.Snapshot)
+	DialContext      func(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+// Run executes a load-test run using an open-loop scheduler until pat finishes or ctx is cancelled.
+func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Options) (api.Summary, error) {
+	if pat == nil {
+		return api.Summary{}, fmt.Errorf("pattern must not be nil")
+	}
+	if cfg.MaxConcurrency < 1 {
+		return api.Summary{}, fmt.Errorf("max_concurrency must be >= 1")
+	}
+
+	snapInterval := opts.SnapshotInterval
+	if snapInterval <= 0 {
+		snapInterval = defaultSnapshotInterval
+	}
+
+	client := worker.NewClient(cfg.Target, cfg.MaxConcurrency)
+	if opts.DialContext != nil {
+		client.SetDialContext(opts.DialContext)
+	}
+	defer client.Close()
+
+	startedAt := time.Now()
+	collector := metrics.NewCollector(startedAt)
+
+	tokens := make(chan time.Time)
+	var activeWorkers atomic.Int64
+	var wg sync.WaitGroup
+
+	// Snapshot loop runs independently of the scheduler and stops cleanly on run completion.
+	snapCtx, stopSnaps := context.WithCancel(context.Background())
+	var snapWG sync.WaitGroup
+	var seriesMu sync.Mutex
+	series := make([]api.Snapshot, 0)
+
+	snapWG.Add(1)
+	go func() {
+		defer snapWG.Done()
+		ticker := time.NewTicker(snapInterval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-snapCtx.Done():
+				return
+			case now := <-ticker.C:
+				rate := pat.RateAt(now.Sub(startedAt))
+				snap := collector.Snapshot(now, rate, int(activeWorkers.Load()))
+				seriesMu.Lock()
+				series = append(series, snap)
+				seriesMu.Unlock()
+				if opts.OnSnapshot != nil {
+					opts.OnSnapshot(snap)
+				}
+			}
+		}
+	}()
+
+	stoppedByCancel := runOpenLoop(ctx, startedAt, pat, cfg.MaxConcurrency, client, collector, tokens, &activeWorkers, &wg)
+
+	close(tokens)
+	wg.Wait()
+
+	stopSnaps()
+	snapWG.Wait()
+
+	finishedAt := time.Now()
+	status := api.StatusCompleted
+	if stoppedByCancel {
+		status = api.StatusStopped
+	}
+
+	seriesMu.Lock()
+	finalSeries := append([]api.Snapshot(nil), series...)
+	seriesMu.Unlock()
+
+	return collector.Summary(opts.RunID, status, finishedAt, finalSeries), nil
+}
+
+func runOpenLoop(
+	ctx context.Context,
+	startedAt time.Time,
+	pat pattern.Pattern,
+	maxConcurrency int,
+	client *worker.Client,
+	collector *metrics.Collector,
+	tokens chan time.Time,
+	activeWorkers *atomic.Int64,
+	wg *sync.WaitGroup,
+) bool {
+	planned := pat.Duration()
+	nextSend := startedAt
+	spawned := 0
+
+	timer := time.NewTimer(0)
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	defer timer.Stop()
+
+	for {
+		if ctx.Err() != nil {
+			return true
+		}
+
+		now := time.Now()
+		for !nextSend.After(now) {
+			elapsed := nextSend.Sub(startedAt)
+			if planned > 0 && elapsed >= planned {
+				return false
+			}
+
+			rate := pat.RateAt(elapsed)
+			if rate <= 0 {
+				return false
+			}
+
+			select {
+			case tokens <- nextSend:
+			default:
+				if spawned < maxConcurrency {
+					spawned++
+					wg.Add(1)
+					go workerLoop(ctx, client, collector, tokens, activeWorkers, wg, nextSend)
+				} else {
+					collector.RecordDropped()
+				}
+			}
+
+			step := time.Duration(float64(time.Second) / rate)
+			if step < time.Microsecond {
+				step = time.Microsecond
+			}
+			nextSend = nextSend.Add(step)
+		}
+
+		wait := nextSend.Sub(now)
+		if planned > 0 {
+			remaining := startedAt.Add(planned).Sub(now)
+			if remaining <= 0 {
+				return false
+			}
+			if wait > remaining {
+				wait = remaining
+			}
+		}
+
+		timer.Reset(wait)
+		select {
+		case <-ctx.Done():
+			return true
+		case <-timer.C:
+		}
+	}
+}
+
+func workerLoop(
+	ctx context.Context,
+	client *worker.Client,
+	collector *metrics.Collector,
+	tokens <-chan time.Time,
+	activeWorkers *atomic.Int64,
+	wg *sync.WaitGroup,
+	first time.Time,
+) {
+	defer wg.Done()
+
+	execOne := func(intended time.Time) {
+		activeWorkers.Add(1)
+		res := client.Execute(ctx, intended)
+		activeWorkers.Add(-1)
+		collector.Record(res)
+	}
+
+	execOne(first)
+	for intended := range tokens {
+		if ctx.Err() != nil {
+			return
+		}
+		execOne(intended)
+	}
+}

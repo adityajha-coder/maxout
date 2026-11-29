@@ -1,0 +1,218 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/maxout/engine/internal/pattern"
+	"github.com/maxout/engine/pkg/api"
+)
+
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{
+		conns:  make(chan net.Conn, 64),
+		closed: make(chan struct{}),
+	}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
+
+func (l *pipeListener) DialContext(_ context.Context, _, _ string) (net.Conn, error) {
+	c1, c2 := net.Pipe()
+	select {
+	case l.conns <- c2:
+		return c1, nil
+	case <-l.closed:
+		_ = c1.Close()
+		_ = c2.Close()
+		return nil, net.ErrClosed
+	}
+}
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "pipe" }
+
+func TestRunnerConstantLoad(t *testing.T) {
+	ln := newPipeListener()
+	defer func() { _ = ln.Close() }()
+
+	var hits atomic.Int64
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	pat, err := pattern.NewConstant(100, 500*time.Millisecond)
+	if err != nil {
+		t.Fatalf("NewConstant() error = %v", err)
+	}
+
+	cfg := api.RunConfig{
+		Name: "const-test",
+		Target: api.TargetConfig{
+			URL:       "http://pipe.local/test",
+			Method:    http.MethodGet,
+			TimeoutMS: 2000,
+		},
+		Pattern: api.PatternConfig{
+			Type:   "constant",
+			Params: json.RawMessage(`{"rps":100}`),
+		},
+		DurationS:      0.5,
+		MaxConcurrency: 20,
+	}
+
+	var snapCount atomic.Int64
+	summary, err := Run(context.Background(), cfg, pat, Options{
+		RunID:            "run-const",
+		SnapshotInterval: 150 * time.Millisecond,
+		DialContext:      ln.DialContext,
+		OnSnapshot: func(_ api.Snapshot) {
+			snapCount.Add(1)
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if summary.Status != api.StatusCompleted {
+		t.Fatalf("Status = %q, want %q", summary.Status, api.StatusCompleted)
+	}
+	if summary.Total < 35 || summary.Total > 60 {
+		t.Fatalf("Total = %d, want ~50 requests in 500ms at 100 RPS", summary.Total)
+	}
+	if summary.Errors != 0 {
+		t.Fatalf("Errors = %d, want 0", summary.Errors)
+	}
+	if hits.Load() != summary.Total {
+		t.Fatalf("server hits = %d, summary.Total = %d", hits.Load(), summary.Total)
+	}
+	if snapCount.Load() < 2 {
+		t.Fatalf("expected >= 2 snapshots, got %d", snapCount.Load())
+	}
+}
+
+func TestRunnerStopOnContextCancel(t *testing.T) {
+	ln := newPipeListener()
+	defer func() { _ = ln.Close() }()
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(100 * time.Millisecond):
+				w.WriteHeader(http.StatusOK)
+			case <-r.Context().Done():
+			}
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	pat, err := pattern.NewConstant(50, 10*time.Second)
+	if err != nil {
+		t.Fatalf("NewConstant() error = %v", err)
+	}
+
+	cfg := api.RunConfig{
+		Target:         api.TargetConfig{URL: "http://pipe.local", Method: http.MethodGet, TimeoutMS: 2000},
+		MaxConcurrency: 10,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(120*time.Millisecond, cancel)
+
+	start := time.Now()
+	summary, err := Run(ctx, cfg, pat, Options{
+		RunID:       "run-stop",
+		DialContext: ln.DialContext,
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if summary.Status != api.StatusStopped {
+		t.Fatalf("Status = %q, want %q", summary.Status, api.StatusStopped)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("stop took %s, want < 1s", elapsed)
+	}
+}
+
+func TestRunnerDroppedUnderSaturation(t *testing.T) {
+	ln := newPipeListener()
+	defer func() { _ = ln.Close() }()
+
+	release := make(chan struct{})
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-release:
+				w.WriteHeader(http.StatusOK)
+			case <-r.Context().Done():
+			}
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() {
+		close(release)
+		_ = srv.Close()
+	}()
+
+	pat, err := pattern.NewConstant(100, 200*time.Millisecond)
+	if err != nil {
+		t.Fatalf("NewConstant() error = %v", err)
+	}
+
+	cfg := api.RunConfig{
+		Target:         api.TargetConfig{URL: "http://pipe.local", Method: http.MethodGet, TimeoutMS: 100},
+		MaxConcurrency: 1,
+	}
+
+	var lastSnap api.Snapshot
+	_, err = Run(context.Background(), cfg, pat, Options{
+		RunID:            "run-drop",
+		SnapshotInterval: 50 * time.Millisecond,
+		DialContext:      ln.DialContext,
+		OnSnapshot: func(s api.Snapshot) {
+			lastSnap = s
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if lastSnap.Dropped == 0 {
+		t.Fatalf("expected dropped > 0 when max_concurrency=1 is saturated")
+	}
+}
+

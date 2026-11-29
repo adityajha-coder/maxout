@@ -1,0 +1,134 @@
+package worker
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/maxout/engine/pkg/api"
+)
+
+// pipeListener serves net/http in-memory over net.Pipe without opening OS sockets.
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{
+		conns:  make(chan net.Conn, 16),
+		closed: make(chan struct{}),
+	}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr {
+	return pipeAddr{}
+}
+
+func (l *pipeListener) DialContext(_ context.Context, _, _ string) (net.Conn, error) {
+	c1, c2 := net.Pipe()
+	select {
+	case l.conns <- c2:
+		return c1, nil
+	case <-l.closed:
+		_ = c1.Close()
+		_ = c2.Close()
+		return nil, net.ErrClosed
+	}
+}
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "pipe" }
+
+func TestClientExecute(t *testing.T) {
+	ln := newPipeListener()
+	defer func() { _ = ln.Close() }()
+
+	var gotHeader string
+	var gotBody string
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotHeader = r.Header.Get("X-Test")
+			b, _ := io.ReadAll(r.Body)
+			gotBody = string(b)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte("ok"))
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	client := NewClient(api.TargetConfig{
+		URL:       "http://pipe.local/items",
+		Method:    http.MethodPost,
+		Headers:   map[string]string{"X-Test": "abc"},
+		Body:      `{"hello":"world"}`,
+		TimeoutMS: 2000,
+	}, 10)
+	client.SetDialContext(ln.DialContext)
+	defer client.Close()
+
+	intended := time.Now()
+	res := client.Execute(context.Background(), intended)
+	if res.ErrKind != ErrNone {
+		t.Fatalf("ErrKind = %q, want empty", res.ErrKind)
+	}
+	if res.Status != http.StatusCreated {
+		t.Fatalf("Status = %d, want %d", res.Status, http.StatusCreated)
+	}
+	if gotHeader != "abc" || gotBody != `{"hello":"world"}` {
+		t.Fatalf("unexpected header=%q body=%q", gotHeader, gotBody)
+	}
+}
+
+func TestClientTimeout(t *testing.T) {
+	ln := newPipeListener()
+	defer func() { _ = ln.Close() }()
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(200 * time.Millisecond):
+				w.WriteHeader(http.StatusOK)
+			case <-r.Context().Done():
+			}
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	client := NewClient(api.TargetConfig{
+		URL:       "http://pipe.local/slow",
+		Method:    http.MethodGet,
+		TimeoutMS: 25,
+	}, 4)
+	client.SetDialContext(ln.DialContext)
+	defer client.Close()
+
+	res := client.Execute(context.Background(), time.Now())
+	if res.ErrKind != ErrTimeout {
+		t.Fatalf("ErrKind = %q, want %q", res.ErrKind, ErrTimeout)
+	}
+}
+

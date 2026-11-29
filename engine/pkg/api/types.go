@@ -1,0 +1,145 @@
+package api
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// RunStatus represents the lifecycle state of a load-test run.
+type RunStatus string
+
+const (
+	StatusPending   RunStatus = "pending"
+	StatusRunning   RunStatus = "running"
+	StatusCompleted RunStatus = "completed"
+	StatusStopped   RunStatus = "stopped"
+	StatusFailed    RunStatus = "failed"
+)
+
+// TargetConfig describes the HTTP endpoint under test.
+type TargetConfig struct {
+	URL       string            `json:"url"`
+	Method    string            `json:"method"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	Body      string            `json:"body,omitempty"`
+	TimeoutMS int               `json:"timeout_ms"`
+}
+
+// PatternConfig selects a load pattern and its raw JSON parameters.
+type PatternConfig struct {
+	Type   string          `json:"type"`
+	Params json.RawMessage `json:"params"`
+}
+
+// ConstantParams configures a fixed-rate load pattern.
+type ConstantParams struct {
+	RPS float64 `json:"rps"`
+}
+
+// RampParams configures a linear ramp load pattern.
+type RampParams struct {
+	StartRPS float64 `json:"start_rps"`
+	EndRPS   float64 `json:"end_rps"`
+}
+
+// StepParams configures a stepped load pattern.
+type StepParams struct {
+	StartRPS      float64 `json:"start_rps"`
+	StepRPS       float64 `json:"step_rps"`
+	StepDurationS float64 `json:"step_duration_s"`
+}
+
+// SpikeParams configures a baseline-with-burst spike pattern.
+type SpikeParams struct {
+	BaseRPS        float64 `json:"base_rps"`
+	SpikeRPS       float64 `json:"spike_rps"`
+	SpikeAtS       float64 `json:"spike_at_s"`
+	SpikeDurationS float64 `json:"spike_duration_s"`
+}
+
+// BreakpointParams configures an automatic breaking-point search pattern.
+type BreakpointParams struct {
+	StartRPS      float64 `json:"start_rps"`
+	StepRPS       float64 `json:"step_rps"`
+	StepDurationS float64 `json:"step_duration_s"`
+	MaxRPS        float64 `json:"max_rps"`
+}
+
+// ThresholdsConfig defines acceptable latency and error-rate limits.
+type ThresholdsConfig struct {
+	P95MS        float64 `json:"p95_ms"`
+	ErrorRatePct float64 `json:"error_rate_pct"`
+}
+
+// RunConfig is the payload accepted by POST /runs.
+type RunConfig struct {
+	Name           string            `json:"name"`
+	Target         TargetConfig      `json:"target"`
+	Pattern        PatternConfig     `json:"pattern"`
+	DurationS      float64           `json:"duration_s"`
+	MaxConcurrency int               `json:"max_concurrency"`
+	Thresholds     *ThresholdsConfig `json:"thresholds,omitempty"`
+}
+
+// LatencyStats summarizes request latencies in milliseconds.
+type LatencyStats struct {
+	Min  float64 `json:"min"`
+	Mean float64 `json:"mean"`
+	P50  float64 `json:"p50"`
+	P90  float64 `json:"p90"`
+	P95  float64 `json:"p95"`
+	P99  float64 `json:"p99"`
+	Max  float64 `json:"max"`
+}
+
+// ErrorKinds breaks down failed requests by failure category.
+type ErrorKinds struct {
+	Timeout    int64 `json:"timeout"`
+	Connection int64 `json:"connection"`
+	DNS        int64 `json:"dns"`
+	Other      int64 `json:"other"`
+}
+
+// Snapshot is an aggregated metrics sample emitted every ~500ms.
+type Snapshot struct {
+	TMS           int64         `json:"t_ms"`
+	TargetRPS     float64       `json:"target_rps"`
+	ActualRPS     float64       `json:"actual_rps"`
+	ActiveWorkers int           `json:"active_workers"`
+	Dropped       int64         `json:"dropped"`
+	Total         int64         `json:"total"`
+	Errors        int64         `json:"errors"`
+	ErrorRatePct  float64       `json:"error_rate_pct"`
+	LatencyMS     LatencyStats  `json:"latency_ms"`
+	StatusCodes   map[int]int64 `json:"status_codes"`
+	ErrorKinds    ErrorKinds    `json:"error_kinds"`
+}
+
+// StepEvent is emitted when a step or breakpoint run transitions to a new load level.
+type StepEvent struct {
+	Step      int     `json:"step"`
+	TargetRPS float64 `json:"target_rps"`
+}
+
+// Breach records the threshold violation that stopped a breakpoint run.
+type Breach struct {
+	Reason string  `json:"reason"`
+	AtRPS  float64 `json:"at_rps"`
+	Value  float64 `json:"value"`
+}
+
+// Summary is the final report produced when a run finishes.
+type Summary struct {
+	RunID             string        `json:"run_id"`
+	Status            RunStatus     `json:"status"`
+	StartedAt         time.Time     `json:"started_at"`
+	FinishedAt        time.Time     `json:"finished_at"`
+	Total             int64         `json:"total"`
+	Errors            int64         `json:"errors"`
+	AvgRPS            float64       `json:"avg_rps"`
+	LatencyMS         LatencyStats  `json:"latency_ms"`
+	StatusCodes       map[int]int64 `json:"status_codes"`
+	MaxSustainableRPS *float64      `json:"max_sustainable_rps,omitempty"`
+	Breach            *Breach       `json:"breach,omitempty"`
+	Series            []Snapshot    `json:"series"`
+}

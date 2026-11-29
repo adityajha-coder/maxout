@@ -1,0 +1,84 @@
+package metrics
+
+import (
+	"testing"
+	"time"
+
+	"github.com/maxout/engine/internal/worker"
+	"github.com/maxout/engine/pkg/api"
+)
+
+func TestCollectorPercentilesAndCounters(t *testing.T) {
+	base := time.Now()
+	c := NewCollector(base)
+
+	// Record latencies from 1ms to 100ms evenly.
+	for i := 1; i <= 100; i++ {
+		status := 200
+		errKind := worker.ErrNone
+		if i > 95 {
+			status = 500
+		}
+		c.Record(worker.Result{
+			Intended: base,
+			Start:    base,
+			End:      base.Add(time.Duration(i) * time.Millisecond),
+			Status:   status,
+			ErrKind:  errKind,
+		})
+	}
+	c.RecordDropped()
+
+	snap := c.Snapshot(base.Add(time.Second), 100, 3)
+	if snap.Total != 100 {
+		t.Fatalf("Total = %d, want 100", snap.Total)
+	}
+	if snap.Errors != 5 {
+		t.Fatalf("Errors = %d, want 5", snap.Errors)
+	}
+	if snap.Dropped != 1 {
+		t.Fatalf("Dropped = %d, want 1", snap.Dropped)
+	}
+	if snap.StatusCodes[200] != 95 || snap.StatusCodes[500] != 5 {
+		t.Fatalf("unexpected StatusCodes: %+v", snap.StatusCodes)
+	}
+	if snap.LatencyMS.Min < 0.9 || snap.LatencyMS.Min > 1.1 {
+		t.Fatalf("Min = %v, want ~1ms", snap.LatencyMS.Min)
+	}
+	if snap.LatencyMS.P50 < 48 || snap.LatencyMS.P50 > 52 {
+		t.Fatalf("P50 = %v, want ~50ms", snap.LatencyMS.P50)
+	}
+	if snap.LatencyMS.P95 < 93 || snap.LatencyMS.P95 > 97 {
+		t.Fatalf("P95 = %v, want ~95ms", snap.LatencyMS.P95)
+	}
+	if snap.LatencyMS.Max < 99 || snap.LatencyMS.Max > 101 {
+		t.Fatalf("Max = %v, want ~100ms", snap.LatencyMS.Max)
+	}
+
+	sum := c.Summary("run-1", api.StatusCompleted, base.Add(time.Second), []api.Snapshot{snap})
+	if sum.AvgRPS != 100 {
+		t.Fatalf("AvgRPS = %v, want 100", sum.AvgRPS)
+	}
+	if len(sum.Series) != 1 {
+		t.Fatalf("len(Series) = %d, want 1", len(sum.Series))
+	}
+}
+
+func TestCollectorErrorKinds(t *testing.T) {
+	base := time.Now()
+	c := NewCollector(base)
+
+	c.Record(worker.Result{Intended: base, End: base.Add(time.Millisecond), ErrKind: worker.ErrTimeout})
+	c.Record(worker.Result{Intended: base, End: base.Add(time.Millisecond), ErrKind: worker.ErrConnection})
+	c.Record(worker.Result{Intended: base, End: base.Add(time.Millisecond), ErrKind: worker.ErrDNS})
+	c.Record(worker.Result{Intended: base, End: base.Add(time.Millisecond), ErrKind: worker.ErrOther})
+
+	snap := c.Snapshot(base.Add(time.Second), 10, 0)
+	if snap.Errors != 4 {
+		t.Fatalf("Errors = %d, want 4", snap.Errors)
+	}
+	if snap.ErrorKinds != (api.ErrorKinds{Timeout: 1, Connection: 1, DNS: 1, Other: 1}) {
+		t.Fatalf("ErrorKinds = %+v, want all 1", snap.ErrorKinds)
+	}
+}
+

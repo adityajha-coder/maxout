@@ -1,0 +1,172 @@
+// Package metrics aggregates request outcomes into an HDR histogram and snapshots.
+package metrics
+
+import (
+	"maps"
+	"math"
+	"sync"
+	"time"
+
+	"github.com/HdrHistogram/hdrhistogram-go"
+
+	"github.com/maxout/engine/internal/worker"
+	"github.com/maxout/engine/pkg/api"
+)
+
+const (
+	minLatencyUS int64 = 1           // 1 µs
+	maxLatencyUS int64 = 600_000_000 // 10 minutes
+	histSigFigs  int   = 3
+)
+
+// Collector safely aggregates worker Results across concurrent goroutines.
+type Collector struct {
+	mu            sync.Mutex
+	hist          *hdrhistogram.Histogram
+	total         int64
+	errors        int64
+	dropped       int64
+	statusCodes   map[int]int64
+	errorKinds    api.ErrorKinds
+	startedAt     time.Time
+	lastSnapAt    time.Time
+	lastSnapTotal int64
+}
+
+// NewCollector creates a metrics Collector anchored at startedAt.
+func NewCollector(startedAt time.Time) *Collector {
+	return &Collector{
+		hist:        hdrhistogram.New(minLatencyUS, maxLatencyUS, histSigFigs),
+		statusCodes: make(map[int]int64),
+		startedAt:   startedAt,
+		lastSnapAt:  startedAt,
+	}
+}
+
+// Record records a single completed request Result, measuring latency from intended send time.
+func (c *Collector) Record(res worker.Result) {
+	latencyUS := res.End.Sub(res.Intended).Microseconds()
+	if latencyUS < minLatencyUS {
+		latencyUS = minLatencyUS
+	} else if latencyUS > maxLatencyUS {
+		latencyUS = maxLatencyUS
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.total++
+	_ = c.hist.RecordValue(latencyUS)
+
+	if res.Status > 0 {
+		c.statusCodes[res.Status]++
+	}
+	if res.ErrKind != worker.ErrNone || res.Status >= 400 || res.Status == 0 {
+		c.errors++
+	}
+
+	switch res.ErrKind {
+	case worker.ErrTimeout:
+		c.errorKinds.Timeout++
+	case worker.ErrConnection:
+		c.errorKinds.Connection++
+	case worker.ErrDNS:
+		c.errorKinds.DNS++
+	case worker.ErrOther:
+		c.errorKinds.Other++
+	}
+}
+
+// RecordDropped increments the dropped-request counter when workers are saturated.
+func (c *Collector) RecordDropped() {
+	c.mu.Lock()
+	c.dropped++
+	c.mu.Unlock()
+}
+
+// Snapshot returns a point-in-time aggregated snapshot of all recorded metrics.
+func (c *Collector) Snapshot(now time.Time, targetRPS float64, activeWorkers int) api.Snapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	elapsedWindow := now.Sub(c.lastSnapAt).Seconds()
+	var actualRPS float64
+	if elapsedWindow > 0 {
+		actualRPS = float64(c.total-c.lastSnapTotal) / elapsedWindow
+	}
+	c.lastSnapAt = now
+	c.lastSnapTotal = c.total
+
+	return api.Snapshot{
+		TMS:           max(int64(0), now.Sub(c.startedAt).Milliseconds()),
+		TargetRPS:     targetRPS,
+		ActualRPS:     round2(actualRPS),
+		ActiveWorkers: activeWorkers,
+		Dropped:       c.dropped,
+		Total:         c.total,
+		Errors:        c.errors,
+		ErrorRatePct:  errorRatePct(c.errors, c.total),
+		LatencyMS:     c.latencyStatsLocked(),
+		StatusCodes:   maps.Clone(c.statusCodes),
+		ErrorKinds:    c.errorKinds,
+	}
+}
+
+// Summary returns the finalized run summary using all recorded metrics.
+func (c *Collector) Summary(runID string, status api.RunStatus, finishedAt time.Time, series []api.Snapshot) api.Summary {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	elapsed := finishedAt.Sub(c.startedAt).Seconds()
+	var avgRPS float64
+	if elapsed > 0 {
+		avgRPS = float64(c.total) / elapsed
+	}
+	if series == nil {
+		series = []api.Snapshot{}
+	}
+
+	return api.Summary{
+		RunID:       runID,
+		Status:      status,
+		StartedAt:   c.startedAt.UTC(),
+		FinishedAt:  finishedAt.UTC(),
+		Total:       c.total,
+		Errors:      c.errors,
+		AvgRPS:      round2(avgRPS),
+		LatencyMS:   c.latencyStatsLocked(),
+		StatusCodes: maps.Clone(c.statusCodes),
+		Series:      series,
+	}
+}
+
+func (c *Collector) latencyStatsLocked() api.LatencyStats {
+	if c.hist.TotalCount() == 0 {
+		return api.LatencyStats{}
+	}
+	return api.LatencyStats{
+		Min:  usToMS(float64(c.hist.Min())),
+		Mean: usToMS(c.hist.Mean()),
+		P50:  usToMS(float64(c.hist.ValueAtQuantile(50))),
+		P90:  usToMS(float64(c.hist.ValueAtQuantile(90))),
+		P95:  usToMS(float64(c.hist.ValueAtQuantile(95))),
+		P99:  usToMS(float64(c.hist.ValueAtQuantile(99))),
+		Max:  usToMS(float64(c.hist.Max())),
+	}
+}
+
+func usToMS(us float64) float64 {
+	return round2(us / 1000.0)
+}
+
+func errorRatePct(errors, total int64) float64 {
+	if total == 0 {
+		return 0
+	}
+	return round2(float64(errors) * 100.0 / float64(total))
+}
+
+func round2(v float64) float64 {
+	return math.Round(v*100) / 100
+}
+
