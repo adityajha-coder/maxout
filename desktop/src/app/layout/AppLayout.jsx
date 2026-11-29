@@ -3,6 +3,11 @@ import { Loader2Icon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Outlet, useMatches } from 'react-router';
 import AppSidebar from '@/app/layout/AppSidebar';
+import {
+  DEFAULT_SIDEBAR_WIDTH,
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+} from '@/app/layout/SidebarResizeHandle';
 import { CommandPalette } from '@/components/command-palette';
 import { PageTransition } from '@/components/page-transition';
 import { Button } from '@/components/ui/button';
@@ -12,12 +17,25 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { api } from '@/lib/api-client';
 
 const SIDEBAR_KEY = 'maxout.sidebar-open';
+const SIDEBAR_WIDTH_KEY = 'maxout.sidebar-width';
 
 function readSidebarOpen() {
   try {
     return localStorage.getItem(SIDEBAR_KEY) !== 'false';
   } catch {
     return true;
+  }
+}
+
+function readSidebarWidth() {
+  try {
+    const raw = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_SIDEBAR_WIDTH && raw <= MAX_SIDEBAR_WIDTH) {
+      return raw;
+    }
+    return DEFAULT_SIDEBAR_WIDTH;
+  } catch {
+    return DEFAULT_SIDEBAR_WIDTH;
   }
 }
 
@@ -74,6 +92,8 @@ function EngineGate({ children }) {
 
 export default function AppLayout() {
   const [open, setOpen] = useState(readSidebarOpen);
+  const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
+  const [isResizing, setIsResizing] = useState(false);
   const title = usePageTitle();
 
   useEffect(() => {
@@ -84,9 +104,27 @@ export default function AppLayout() {
     }
   }, [open]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth));
+    } catch {
+      // Storage unavailable: the sidebar width is not remembered.
+    }
+  }, [sidebarWidth]);
+
   return (
-    <SidebarProvider open={open} onOpenChange={setOpen}>
-      <AppSidebar />
+    <SidebarProvider
+      open={open}
+      onOpenChange={setOpen}
+      data-resizing={isResizing ? 'true' : undefined}
+      style={{ '--sidebar-width': `${sidebarWidth}px` }}
+    >
+      <AppSidebar
+        width={sidebarWidth}
+        onWidthChange={setSidebarWidth}
+        isResizing={isResizing}
+        onResizingChange={setIsResizing}
+      />
       <CommandPalette />
       <SidebarInset className="min-w-0">
         <header className="flex h-14 shrink-0 items-center gap-2 border-b px-6">

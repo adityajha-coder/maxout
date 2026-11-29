@@ -112,6 +112,11 @@ html.dark {
   transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
+/* Disable width transition during active drag-resizing so dragging feels instantaneous. */
+[data-resizing='true'] [data-side][data-state] > div {
+  transition-duration: 0ms !important;
+}
+
 [data-sidebar='sidebar'][data-mobile='true'][data-state] {
   animation-duration: 250ms;
   transition-duration: 250ms;

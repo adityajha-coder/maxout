@@ -1,5 +1,6 @@
 import { HistoryIcon, PlusIcon, SettingsIcon } from 'lucide-react';
 import { NavLink, useLocation } from 'react-router';
+import { SidebarResizeHandle } from '@/app/layout/SidebarResizeHandle';
 import { BrandLogo } from '@/components/brand-logo';
 import { ThemeToggle } from '@/components/theme-toggle';
 import {
@@ -23,15 +24,15 @@ const ITEMS = [
   { to: '/settings', label: 'Settings', icon: SettingsIcon },
 ];
 
-export default function AppSidebar() {
+export default function AppSidebar({ width, onWidthChange, isResizing, onResizingChange }) {
   const { pathname } = useLocation();
   const { setOpenMobile } = useSidebar();
 
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader>
-        <div className="flex h-10 items-center justify-between group-data-[collapsible=icon]:justify-center">
-          <BrandLogo className="group-data-[collapsible=icon]:hidden" />
+        <div className="flex h-10 items-center justify-between gap-2 group-data-[collapsible=icon]:justify-center">
+          <BrandLogo className="min-w-0 max-w-[calc(100%-2.25rem)] group-data-[collapsible=icon]:hidden" />
           <Tooltip>
             <TooltipTrigger asChild>
               <SidebarTrigger />
@@ -69,6 +70,12 @@ export default function AppSidebar() {
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>
+      <SidebarResizeHandle
+        width={width}
+        onWidthChange={onWidthChange}
+        isResizing={isResizing}
+        onResizingChange={onResizingChange}
+      />
     </Sidebar>
   );
 }
