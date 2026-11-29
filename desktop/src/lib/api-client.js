@@ -3,7 +3,6 @@ import {
   createRunSchema,
   errorBodySchema,
   healthSchema,
-  reportSchema,
   runDetailsSchema,
   runListSchema,
 } from './schemas';
@@ -155,8 +154,4 @@ export const api = {
 
   /** DELETE /runs/{id}. Stops a running run, or deletes a finished one. */
   stopOrDeleteRun: (id) => request(runPath(id), { method: 'DELETE' }),
-
-  /** GET /runs/{id}/report?format=json */
-  getReport: (id, { signal } = {}) =>
-    request(`${runPath(id)}/report?format=json`, { schema: reportSchema, signal }),
 };

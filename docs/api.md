@@ -23,7 +23,6 @@ Dev mode: `maxout-server --port 8787 --token dev`.
 | GET | `/runs/{id}` | Run details: config, status, summary (if finished) |
 | GET | `/runs/{id}/stream` | SSE stream of live snapshots |
 | DELETE | `/runs/{id}` | Stop a running run, or delete a finished one |
-| GET | `/runs/{id}/report?format=json` | Download report (`json`; `html` later) |
 
 Errors: `{"error":{"code":"invalid_config","message":"..."}}` with proper HTTP status (400, 401, 404, 409, 500).
 

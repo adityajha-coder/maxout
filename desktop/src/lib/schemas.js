@@ -132,8 +132,8 @@ export const summarySchema = z.object({
 });
 
 /*
- * ASSUMPTION: the API contract does not spell out the fields of `GET /runs`,
- * `GET /runs/{id}` or the report. Confirm these three with the engine before F3/F4.
+ * ASSUMPTION: the API contract does not spell out the fields of `GET /runs`
+ * or `GET /runs/{id}`. Confirm these two with the engine before F3/F4.
  * `passthrough()` keeps any extra fields the engine sends.
  */
 export const runListItemSchema = z
@@ -150,5 +150,3 @@ export const runDetailsSchema = z
     summary: summarySchema.nullish(),
   })
   .passthrough();
-
-export const reportSchema = z.object({}).passthrough();

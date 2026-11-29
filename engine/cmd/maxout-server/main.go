@@ -17,20 +17,48 @@ import (
 
 	"github.com/maxout/engine/internal/runner"
 	"github.com/maxout/engine/internal/server"
+	"github.com/maxout/engine/internal/storage"
 )
 
 const version = "0.1.0"
 
 func main() {
 	var (
-		port  = flag.Int("port", 0, "TCP port to bind on 127.0.0.1 (0 picks a free port)")
-		token = flag.String("token", "", "bearer token required on all requests")
+		port   = flag.Int("port", 0, "TCP port to bind on 127.0.0.1 (0 picks a free port)")
+		token  = flag.String("token", "", "bearer token required on all requests")
+		dbPath = flag.String("db", "", "SQLite database path (defaults to OS app-data dir)")
 	)
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if *token == "" {
 		logger.Error("--token is required")
+		os.Exit(1)
+	}
+
+	resolvedDB := *dbPath
+	if resolvedDB == "" {
+		var err error
+		resolvedDB, err = storage.DefaultDBPath()
+		if err != nil {
+			logger.Error("resolve default db path failed", "error", err)
+			os.Exit(1)
+		}
+	}
+
+	store, err := storage.Open(resolvedDB)
+	if err != nil {
+		logger.Error("open storage failed", "path", resolvedDB, "error", err)
+		os.Exit(1)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			logger.Error("close storage failed", "error", err)
+		}
+	}()
+
+	if err := store.MarkInterruptedFailed(context.Background()); err != nil {
+		logger.Error("cleanup interrupted runs failed", "error", err)
 		os.Exit(1)
 	}
 
@@ -41,7 +69,10 @@ func main() {
 	}
 	boundPort := ln.Addr().(*net.TCPAddr).Port
 
-	mgr := runner.NewManager(runner.ManagerOptions{Logger: logger})
+	mgr := runner.NewManager(runner.ManagerOptions{
+		Store:  store,
+		Logger: logger,
+	})
 	srv := server.New(mgr, server.Options{
 		Token:   *token,
 		Version: version,

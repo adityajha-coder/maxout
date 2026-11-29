@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/maxout/engine/internal/config"
+	"github.com/maxout/engine/internal/metrics"
 	"github.com/maxout/engine/internal/pattern"
 	"github.com/maxout/engine/pkg/api"
 )
@@ -23,6 +24,14 @@ var (
 	ErrRunNotFound = errors.New("run not found")
 )
 
+// RunStore persists and queries run metadata and final summaries.
+type RunStore interface {
+	SaveRun(ctx context.Context, run api.RunDetails) error
+	GetRun(ctx context.Context, id string) (api.RunDetails, bool, error)
+	ListRuns(ctx context.Context) ([]api.RunListItem, error)
+	DeleteRun(ctx context.Context, id string) (bool, error)
+}
+
 // StreamEvent represents one server-sent event emitted by an active run.
 type StreamEvent struct {
 	Event string
@@ -32,7 +41,9 @@ type StreamEvent struct {
 // ManagerOptions configures run execution defaults and hooks for Manager.
 type ManagerOptions struct {
 	SnapshotInterval time.Duration
+	MaxSeriesPoints  int
 	DialContext      func(ctx context.Context, network, addr string) (net.Conn, error)
+	Store            RunStore
 	Logger           *slog.Logger
 }
 
@@ -49,7 +60,7 @@ type managedRun struct {
 	closed    bool
 }
 
-// Manager coordinates run lifecycles, single-active-run enforcement, and live event streams.
+// Manager coordinates run lifecycles, single-active-run enforcement, persistence, and live event streams.
 type Manager struct {
 	mu       sync.Mutex
 	runs     map[string]*managedRun
@@ -65,6 +76,9 @@ type Manager struct {
 func NewManager(opts ManagerOptions) *Manager {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	if opts.MaxSeriesPoints <= 0 {
+		opts.MaxSeriesPoints = metrics.DefaultMaxSeriesPoints
 	}
 	baseCtx, cancel := context.WithCancel(context.Background())
 	return &Manager{
@@ -107,7 +121,14 @@ func (m *Manager) Start(cfg api.RunConfig) (string, error) {
 	m.runs[id] = mr
 	m.order = append(m.order, id)
 	m.activeID = id
+	initialDetails := detailsFromManaged(mr)
 	m.mu.Unlock()
+
+	if m.opts.Store != nil {
+		if err := m.opts.Store.SaveRun(context.Background(), initialDetails); err != nil {
+			m.opts.Logger.Error("persist initial run failed", "run_id", id, "error", err)
+		}
+	}
 
 	m.wg.Add(1)
 	go m.execute(runCtx, mr, pat)
@@ -130,6 +151,9 @@ func (m *Manager) execute(ctx context.Context, mr *managedRun, pat pattern.Patte
 			m.broadcast(mr, StreamEvent{Event: "step", Data: ev})
 		},
 	})
+	if err == nil {
+		summary.Series = metrics.DownsampleSeries(summary.Series, m.opts.MaxSeriesPoints)
+	}
 
 	m.mu.Lock()
 	if err != nil {
@@ -143,6 +167,7 @@ func (m *Manager) execute(ctx context.Context, mr *managedRun, pat pattern.Patte
 	if m.activeID == mr.id {
 		m.activeID = ""
 	}
+	finalDetails := detailsFromManaged(mr)
 
 	terminal := StreamEvent{Event: "done", Data: summary}
 	if err != nil {
@@ -172,6 +197,12 @@ func (m *Manager) execute(ctx context.Context, mr *managedRun, pat pattern.Patte
 	mr.closed = true
 	close(mr.doneCh)
 	m.mu.Unlock()
+
+	if m.opts.Store != nil {
+		if err := m.opts.Store.SaveRun(context.Background(), finalDetails); err != nil {
+			m.opts.Logger.Error("persist finished run failed", "run_id", mr.id, "error", err)
+		}
+	}
 }
 
 func (m *Manager) broadcast(mr *managedRun, ev StreamEvent) {
@@ -190,32 +221,35 @@ func (m *Manager) broadcast(mr *managedRun, ev StreamEvent) {
 	}
 }
 
-// Get returns full details for a run by ID.
+// Get returns full details for a run by ID (from memory or persisted storage).
 func (m *Manager) Get(id string) (api.RunDetails, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	mr, ok := m.runs[id]
-	if !ok {
-		return api.RunDetails{}, ErrRunNotFound
+	if ok {
+		details := detailsFromManaged(mr)
+		m.mu.Unlock()
+		return details, nil
 	}
-	details := api.RunDetails{
-		ID:        mr.id,
-		Name:      mr.config.Name,
-		Status:    mr.status,
-		Config:    mr.config,
-		StartedAt: mr.startedAt,
-		Error:     mr.errMsg,
+	m.mu.Unlock()
+
+	if m.opts.Store != nil {
+		details, found, err := m.opts.Store.GetRun(context.Background(), id)
+		if err != nil {
+			return api.RunDetails{}, err
+		}
+		if found {
+			return details, nil
+		}
 	}
-	if mr.summary != nil {
-		s := *mr.summary
-		details.Summary = &s
-	}
-	return details, nil
+	return api.RunDetails{}, ErrRunNotFound
 }
 
 // List returns summary entries for all known runs, newest first.
-func (m *Manager) List() []api.RunListItem {
+func (m *Manager) List() ([]api.RunListItem, error) {
+	if m.opts.Store != nil {
+		return m.opts.Store.ListRuns(context.Background())
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -241,52 +275,88 @@ func (m *Manager) List() []api.RunListItem {
 		}
 		items = append(items, item)
 	}
-	return items
+	return items, nil
 }
 
 // StopOrDelete cancels an active run (waiting for completion) or deletes a finished run.
 func (m *Manager) StopOrDelete(ctx context.Context, id string) (stopped bool, err error) {
 	m.mu.Lock()
 	mr, ok := m.runs[id]
-	if !ok {
-		m.mu.Unlock()
-		return false, ErrRunNotFound
-	}
+	if ok {
+		if mr.status == api.StatusPending || mr.status == api.StatusRunning {
+			cancel := mr.cancel
+			doneCh := mr.doneCh
+			m.mu.Unlock()
 
-	if mr.status == api.StatusPending || mr.status == api.StatusRunning {
-		cancel := mr.cancel
-		doneCh := mr.doneCh
-		m.mu.Unlock()
-
-		cancel()
-		select {
-		case <-doneCh:
-			return true, nil
-		case <-ctx.Done():
-			return true, ctx.Err()
+			cancel()
+			select {
+			case <-doneCh:
+				return true, nil
+			case <-ctx.Done():
+				return true, ctx.Err()
+			}
 		}
-	}
 
-	delete(m.runs, id)
-	for i, oid := range m.order {
-		if oid == id {
-			m.order = append(m.order[:i], m.order[i+1:]...)
-			break
+		delete(m.runs, id)
+		for i, oid := range m.order {
+			if oid == id {
+				m.order = append(m.order[:i], m.order[i+1:]...)
+				break
+			}
 		}
+		m.mu.Unlock()
+
+		if m.opts.Store != nil {
+			if _, err := m.opts.Store.DeleteRun(ctx, id); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
 	}
 	m.mu.Unlock()
-	return false, nil
+
+	if m.opts.Store != nil {
+		deleted, err := m.opts.Store.DeleteRun(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		if deleted {
+			return false, nil
+		}
+	}
+	return false, ErrRunNotFound
 }
 
 // Subscribe attaches a listener to live SSE events for a run, or returns its terminal event if finished.
 func (m *Manager) Subscribe(id string) (events <-chan StreamEvent, terminal *StreamEvent, unsubscribe func(), err error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	mr, ok := m.runs[id]
 	if !ok {
+		m.mu.Unlock()
+		if m.opts.Store != nil {
+			details, found, err := m.opts.Store.GetRun(context.Background(), id)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if found {
+				if details.Status == api.StatusFailed {
+					ev := StreamEvent{
+						Event: "error",
+						Data:  api.ErrorDetail{Code: "run_failed", Message: details.Error},
+					}
+					return nil, &ev, func() {}, nil
+				}
+				var sum api.Summary
+				if details.Summary != nil {
+					sum = *details.Summary
+				}
+				ev := StreamEvent{Event: "done", Data: sum}
+				return nil, &ev, func() {}, nil
+			}
+		}
 		return nil, nil, nil, ErrRunNotFound
 	}
+	defer m.mu.Unlock()
 
 	if mr.closed {
 		if mr.status == api.StatusFailed {
@@ -337,6 +407,22 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		return fmt.Errorf("shutdown timed out: %w", ctx.Err())
 	}
+}
+
+func detailsFromManaged(mr *managedRun) api.RunDetails {
+	details := api.RunDetails{
+		ID:        mr.id,
+		Name:      mr.config.Name,
+		Status:    mr.status,
+		Config:    mr.config,
+		StartedAt: mr.startedAt,
+		Error:     mr.errMsg,
+	}
+	if mr.summary != nil {
+		s := *mr.summary
+		details.Summary = &s
+	}
+	return details
 }
 
 func newRunID() string {

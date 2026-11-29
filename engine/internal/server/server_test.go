@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/maxout/engine/internal/runner"
+	"github.com/maxout/engine/internal/storage"
 	"github.com/maxout/engine/pkg/api"
 )
 
@@ -372,4 +373,86 @@ func TestStreamRunEventsAndDisconnect(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 	}
 	t.Fatal("run2 did not complete after SSE client disconnect")
+}
+
+func TestPersistedRunsAcrossRestart(t *testing.T) {
+	ln := newTestTarget(t, 0)
+	dbPath := t.TempDir() + "/history.db"
+	store, err := storage.Open(dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open() error = %v", err)
+	}
+
+	mgr := runner.NewManager(runner.ManagerOptions{
+		SnapshotInterval: 50 * time.Millisecond,
+		DialContext:      ln.DialContext,
+		Store:            store,
+	})
+	h := New(mgr, Options{Token: "tok"}).Handler()
+
+	cfg := api.RunConfig{
+		Name: "persisted-run",
+		Target: api.TargetConfig{
+			URL:       "http://pipe.local/items",
+			Method:    http.MethodGet,
+			TimeoutMS: 2000,
+		},
+		Pattern: api.PatternConfig{
+			Type:   "constant",
+			Params: json.RawMessage(`{"rps":25}`),
+		},
+		DurationS:      0.2,
+		MaxConcurrency: 10,
+	}
+
+	rec := doReq(h, http.MethodPost, "/runs", "tok", cfg)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, want 201", rec.Code)
+	}
+	var created api.CreateRunResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+
+	// Wait for completion.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		r := doReq(h, http.MethodGet, "/runs/"+created.ID, "tok", nil)
+		var d api.RunDetails
+		_ = json.Unmarshal(r.Body.Bytes(), &d)
+		if d.Status == api.StatusCompleted {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// Simulate server restart: new Manager backed by the same SQLite database.
+	_ = mgr.Shutdown(context.Background())
+	_ = store.Close()
+
+	store2, err := storage.Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen storage: %v", err)
+	}
+	defer func() { _ = store2.Close() }()
+
+	mgr2 := runner.NewManager(runner.ManagerOptions{Store: store2})
+	defer func() { _ = mgr2.Shutdown(context.Background()) }()
+	h2 := New(mgr2, Options{Token: "tok"}).Handler()
+
+	listRec := doReq(h2, http.MethodGet, "/runs", "tok", nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET /runs after restart status = %d, want 200", listRec.Code)
+	}
+	var list []api.RunListItem
+	if err := json.Unmarshal(listRec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != created.ID || list[0].Status != api.StatusCompleted {
+		t.Fatalf("expected persisted run in list, got %+v", list)
+	}
+
+	// Delete persisted run after restart.
+	delRec := doReq(h2, http.MethodDelete, "/runs/"+created.ID, "tok", nil)
+	if delRec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE persisted run status = %d, want 204", delRec.Code)
+	}
 }
