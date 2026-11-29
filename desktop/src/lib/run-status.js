@@ -7,4 +7,3 @@ export const RUN_STATUS_META = {
   stopped: { label: 'Stopped', dot: 'bg-muted-foreground' },
   failed: { label: 'Failed', dot: 'bg-destructive' },
 };
-
