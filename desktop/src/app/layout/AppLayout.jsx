@@ -137,7 +137,7 @@ export default function AppLayout() {
         } else {
           fn();
         }
-      })
+      }),
     );
 
     return () => {
