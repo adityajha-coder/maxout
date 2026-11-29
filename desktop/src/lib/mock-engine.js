@@ -10,6 +10,8 @@ const json = (body, status = 200) =>
     headers: { 'Content-Type': 'application/json' },
   });
 
+let mockCounter = 0;
+
 /**
  * Fake `fetch` covering the endpoints the current phase calls.
  * @param {string} url
@@ -25,6 +27,10 @@ export async function mockFetch(url, init = {}) {
   }
   if (method === 'GET' && pathname === '/runs') {
     return json([]);
+  }
+  if (method === 'POST' && pathname === '/runs') {
+    mockCounter += 1;
+    return json({ id: `mock-run-${mockCounter}` }, 201);
   }
   return json({ error: { code: 'not_found', message: 'Not available in the mock engine' } }, 404);
 }
