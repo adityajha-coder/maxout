@@ -36,4 +36,3 @@ export function HostConfirmDialog({ open, onOpenChange, onConfirm, isPending }) 
     </Dialog>
   );
 }
-

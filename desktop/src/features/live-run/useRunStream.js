@@ -47,6 +47,12 @@ export function useRunStream(id) {
   const runData = runQuery.data;
 
   useEffect(() => {
+    if (id) {
+      useRunStreamStore.getState().initRun(id, 'pending');
+    }
+  }, [id]);
+
+  useEffect(() => {
     if (!id || !runData) return;
 
     const store = useRunStreamStore.getState();

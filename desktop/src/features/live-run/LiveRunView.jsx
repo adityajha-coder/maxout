@@ -5,21 +5,13 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { api } from '@/lib/api-client';
+import { RUN_STATUS_META } from '@/lib/run-status';
 import { cn } from '@/lib/utils';
 import { useRunStreamStore } from '@/store/run-stream-store';
 import { LiveCharts } from './LiveCharts';
 import { StatRow } from './StatRow';
 import { StopRunDialog } from './StopRunDialog';
 import { useRunStream } from './useRunStream';
-
-const STATUS_META = {
-  pending: { label: 'Pending', dot: 'bg-muted-foreground' },
-  running: { label: 'Running', dot: 'bg-primary' },
-  stopping: { label: 'Stopping', dot: 'bg-warning' },
-  completed: { label: 'Completed', dot: 'bg-success' },
-  stopped: { label: 'Stopped', dot: 'bg-muted-foreground' },
-  failed: { label: 'Failed', dot: 'bg-destructive' },
-};
 
 function formatBreachLine(breach) {
   if (!breach) return 'Reached max RPS without breaching thresholds';
@@ -82,7 +74,7 @@ export function LiveRunView() {
 
   const run = runQuery.data;
   const isActive = status === 'pending' || status === 'running' || status === 'stopping';
-  const meta = STATUS_META[status] ?? STATUS_META.pending;
+  const meta = RUN_STATUS_META[status] ?? RUN_STATUS_META.pending;
   const isBreakpoint = run.config.pattern.type === 'breakpoint';
   const hasBreakpointResult = isBreakpoint && summary && summary.max_sustainable_rps != null;
 
@@ -155,4 +147,3 @@ export function LiveRunView() {
     </div>
   );
 }
-

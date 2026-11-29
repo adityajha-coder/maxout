@@ -187,4 +187,3 @@ export function LiveCharts() {
     </div>
   );
 }
-

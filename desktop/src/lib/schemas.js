@@ -1,4 +1,3 @@
-
 import { z } from 'zod';
 
 const count = z.number().int().nonnegative();
@@ -131,13 +130,18 @@ export const summarySchema = z.object({
     .transform((series) => series ?? []),
 });
 
-/*
- * ASSUMPTION: the API contract does not spell out the fields of `GET /runs`
- * or `GET /runs/{id}`. Confirm these two with the engine before F3/F4.
- * `passthrough()` keeps any extra fields the engine sends.
- */
 export const runListItemSchema = z
-  .object({ id: z.string(), name: z.string(), status: runStatusSchema })
+  .object({
+    id: z.string(),
+    name: z.string(),
+    status: runStatusSchema,
+    target_url: z.string().nullish(),
+    pattern: z.string().nullish(),
+    started_at: z.string().nullish(),
+    finished_at: z.string().nullish(),
+    avg_rps: z.number().nullish(),
+    p95_ms: z.number().nullish(),
+  })
   .passthrough();
 
 export const runListSchema = z.array(runListItemSchema);

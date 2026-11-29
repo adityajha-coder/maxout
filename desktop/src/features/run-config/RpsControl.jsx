@@ -53,4 +53,3 @@ export function RpsControl({ name, label, sliderMin = 1, sliderMax = 2000, step 
     />
   );
 }
-

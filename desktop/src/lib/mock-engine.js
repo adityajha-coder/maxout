@@ -144,11 +144,19 @@ export async function mockFetch(url, init = {}) {
   }
   if (method === 'GET' && pathname === '/runs') {
     return json(
-      Array.from(mockRuns.values()).map((r) => ({
-        id: r.id,
-        name: r.config.name,
-        status: r.status,
-      })),
+      Array.from(mockRuns.values())
+        .reverse()
+        .map((r) => ({
+          id: r.id,
+          name: r.config.name,
+          status: r.status,
+          target_url: r.config.target.url,
+          pattern: r.config.pattern.type,
+          started_at: r.startedAt,
+          finished_at: r.summary?.finished_at ?? null,
+          avg_rps: r.summary?.avg_rps ?? 0,
+          p95_ms: r.summary?.latency_ms?.p95 ?? 0,
+        })),
     );
   }
   if (method === 'POST' && pathname === '/runs') {

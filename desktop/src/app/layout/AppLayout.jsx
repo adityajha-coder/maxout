@@ -3,10 +3,12 @@ import { Loader2Icon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Outlet, useMatches } from 'react-router';
 import AppSidebar from '@/app/layout/AppSidebar';
+import { CommandPalette } from '@/components/command-palette';
 import { PageTransition } from '@/components/page-transition';
 import { Button } from '@/components/ui/button';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { api } from '@/lib/api-client';
 
 const SIDEBAR_KEY = 'maxout.sidebar-open';
@@ -85,10 +87,16 @@ export default function AppLayout() {
   return (
     <SidebarProvider open={open} onOpenChange={setOpen}>
       <AppSidebar />
+      <CommandPalette />
       <SidebarInset className="min-w-0">
         <header className="flex h-14 shrink-0 items-center gap-2 border-b px-6">
           {/* Narrow windows hide the sidebar, so it needs a way back in. */}
-          <SidebarTrigger className="-ml-2 md:hidden" />
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <SidebarTrigger className="-ml-2 md:hidden" />
+            </TooltipTrigger>
+            <TooltipContent side="right">Toggle sidebar</TooltipContent>
+          </Tooltip>
           <h1 className="text-sm font-medium">{title}</h1>
         </header>
         <EngineGate>

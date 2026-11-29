@@ -33,7 +33,7 @@ export function BrandLogo({ className }) {
       fill="currentColor"
       className={cn(
         'mx-2 h-5 w-auto shrink-0 select-none text-red-600 dark:text-red-500',
-        className
+        className,
       )}
     >
       <defs>
