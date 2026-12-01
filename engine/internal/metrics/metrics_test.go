@@ -117,3 +117,50 @@ func TestCollectorDrainWindow(t *testing.T) {
 		t.Fatalf("expected empty w3 after drain, got %+v", w3)
 	}
 }
+
+func TestCollectorSnapshotUsesIntervalMetrics(t *testing.T) {
+	base := time.Now()
+	c := NewCollector(base)
+
+	for range 100 {
+		start := base
+		c.Record(worker.Result{
+			Intended: base.Add(-20 * time.Millisecond),
+			Start:    start,
+			End:      start.Add(2 * time.Millisecond),
+			Status:   200,
+		})
+	}
+	s1 := c.Snapshot(base.Add(500*time.Millisecond), 200, 1)
+	if s1.LatencyMS.P95 > 5 {
+		t.Fatalf("s1.LatencyMS.P95 = %v, want ~2ms (Start should override Intended jitter)", s1.LatencyMS.P95)
+	}
+	if s1.ErrorRatePct != 0 {
+		t.Fatalf("s1.ErrorRatePct = %v, want 0", s1.ErrorRatePct)
+	}
+
+	// Second interval degrades completely: interval snapshot must reflect 100% errors and ~150ms p95.
+	for range 10 {
+		start := base.Add(600 * time.Millisecond)
+		c.Record(worker.Result{
+			Intended: start,
+			Start:    start,
+			End:      start.Add(150 * time.Millisecond),
+			ErrKind:  worker.ErrTimeout,
+		})
+	}
+	c.RecordDropped()
+
+	s2 := c.Snapshot(base.Add(time.Second), 200, 1)
+	if s2.ErrorRatePct != 100 {
+		t.Fatalf("s2.ErrorRatePct = %v, want 100 interval error rate", s2.ErrorRatePct)
+	}
+	if s2.LatencyMS.P95 < 140 {
+		t.Fatalf("s2.LatencyMS.P95 = %v, want >= 140ms interval p95", s2.LatencyMS.P95)
+	}
+
+	sum := c.Summary("run-interval", api.StatusCompleted, base.Add(time.Second), []api.Snapshot{s1, s2})
+	if sum.Dropped != 1 || sum.ErrorKinds.Timeout != 10 {
+		t.Fatalf("unexpected Summary dropped=%d errorKinds=%+v", sum.Dropped, sum.ErrorKinds)
+	}
+}

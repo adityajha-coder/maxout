@@ -19,6 +19,7 @@ import (
 const (
 	defaultSnapshotInterval = 500 * time.Millisecond
 	maxSchedulerSleep       = 20 * time.Millisecond
+	maxCatchUpLag           = 100 * time.Millisecond
 )
 
 // Options configures optional hooks and test overrides for a run.
@@ -57,8 +58,10 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 	startedAt := time.Now()
 	collector := metrics.NewCollector(startedAt)
 
-	tokens := make(chan time.Time)
+	tokens := make(chan time.Time, cfg.MaxConcurrency)
 	var activeWorkers atomic.Int64
+	var idleWorkers atomic.Int64
+	var inFlight atomic.Int64
 	var wg sync.WaitGroup
 
 	// Snapshot loop runs independently of the scheduler and stops cleanly on run completion.
@@ -66,6 +69,7 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 	var auxWG sync.WaitGroup
 	var seriesMu sync.Mutex
 	series := make([]api.Snapshot, 0)
+	var lastSnapTotal int64
 
 	auxWG.Add(1)
 	go func() {
@@ -82,6 +86,7 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 				snap := collector.Snapshot(now, rate, int(activeWorkers.Load()))
 				seriesMu.Lock()
 				series = append(series, snap)
+				lastSnapTotal = snap.Total
 				seriesMu.Unlock()
 				if opts.OnSnapshot != nil {
 					opts.OnSnapshot(snap)
@@ -133,7 +138,7 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 		}()
 	}
 
-	stoppedByCancel := runOpenLoop(runCtx, startedAt, pat, cfg.MaxConcurrency, client, collector, tokens, &activeWorkers, &wg, opts.OnStep)
+	stoppedByCancel := runOpenLoop(runCtx, startedAt, pat, cfg.MaxConcurrency, client, collector, tokens, &activeWorkers, &idleWorkers, &inFlight, &wg, opts.OnStep)
 
 	close(tokens)
 	wg.Wait()
@@ -149,17 +154,59 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 
 	seriesMu.Lock()
 	finalSeries := append([]api.Snapshot(nil), series...)
+	flushedTotal := lastSnapTotal
 	seriesMu.Unlock()
+
+	if collector.Total() > flushedTotal || len(finalSeries) == 0 {
+		rate := pat.RateAt(finishedAt.Sub(startedAt))
+		if rate <= 0 && pat.Duration() > 0 {
+			rate = pat.RateAt(max(time.Duration(0), pat.Duration()-time.Millisecond))
+		}
+		tailSnap := collector.Snapshot(finishedAt, rate, 0)
+		finalSeries = append(finalSeries, tailSnap)
+		if opts.OnSnapshot != nil {
+			opts.OnSnapshot(tailSnap)
+		}
+	}
 
 	summary := collector.Summary(opts.RunID, status, finishedAt, finalSeries)
 	if isBP {
 		completedWithoutBreach := status == api.StatusCompleted && !bpTriggered.Load()
 		maxRPS, breach := ev.Result(completedWithoutBreach)
+		passed := breach == nil && status == api.StatusCompleted
+		summary.ThresholdsPassed = &passed
 		summary.MaxSustainableRPS = &maxRPS
+		summary.Breach = breach
+	} else if cfg.Thresholds != nil {
+		breach := evaluateFinalThresholds(summary, *cfg.Thresholds)
+		passed := breach == nil
+		summary.ThresholdsPassed = &passed
 		summary.Breach = breach
 	}
 
 	return summary, nil
+}
+
+func evaluateFinalThresholds(summary api.Summary, thresholds api.ThresholdsConfig) *api.Breach {
+	errRatePct := 0.0
+	if summary.Total > 0 {
+		errRatePct = float64(summary.Errors) * 100.0 / float64(summary.Total)
+	}
+	if thresholds.ErrorRatePct > 0 && errRatePct > thresholds.ErrorRatePct {
+		return &api.Breach{
+			Reason: "error_rate_pct",
+			AtRPS:  summary.AvgRPS,
+			Value:  errRatePct,
+		}
+	}
+	if thresholds.P95MS > 0 && summary.LatencyMS.P95 > thresholds.P95MS {
+		return &api.Breach{
+			Reason: "p95_ms",
+			AtRPS:  summary.AvgRPS,
+			Value:  summary.LatencyMS.P95,
+		}
+	}
+	return nil
 }
 
 func runOpenLoop(
@@ -171,6 +218,8 @@ func runOpenLoop(
 	collector *metrics.Collector,
 	tokens chan time.Time,
 	activeWorkers *atomic.Int64,
+	idleWorkers *atomic.Int64,
+	inFlight *atomic.Int64,
 	wg *sync.WaitGroup,
 	onStep func(api.StepEvent),
 ) bool {
@@ -196,6 +245,10 @@ func runOpenLoop(
 		}
 
 		now := time.Now()
+		// If OS sleep/GC stalls far past nextSend, cap backlog catch-up to avoid artificial bursts.
+		if now.Sub(nextSend) > maxCatchUpLag {
+			nextSend = now.Add(-maxCatchUpLag)
+		}
 		// If a variable pattern (e.g. spike) jumped up while sleeping, pull nextSend forward.
 		if currentRate := pat.RateAt(now.Sub(startedAt)); currentRate > lastRate && nextSend.After(now) {
 			nextSend = now
@@ -222,16 +275,20 @@ func runOpenLoop(
 				}
 			}
 
-			select {
-			case tokens <- nextSend:
-			default:
-				if spawned < maxConcurrency {
-					spawned++
-					wg.Add(1)
-					go workerLoop(ctx, client, collector, tokens, activeWorkers, wg, nextSend)
-				} else {
-					collector.RecordDropped()
+			if inFlight.Add(1) > int64(maxConcurrency) {
+				inFlight.Add(-1)
+				collector.RecordDropped()
+			} else if idleWorkers.Load() > 0 || spawned >= maxConcurrency {
+				select {
+				case tokens <- nextSend:
+				case <-ctx.Done():
+					inFlight.Add(-1)
+					return true
 				}
+			} else {
+				spawned++
+				wg.Add(1)
+				go workerLoop(ctx, client, collector, tokens, activeWorkers, idleWorkers, inFlight, wg, nextSend)
 			}
 
 			step := time.Duration(float64(time.Second) / rate)
@@ -270,6 +327,8 @@ func workerLoop(
 	collector *metrics.Collector,
 	tokens <-chan time.Time,
 	activeWorkers *atomic.Int64,
+	idleWorkers *atomic.Int64,
+	inFlight *atomic.Int64,
 	wg *sync.WaitGroup,
 	first time.Time,
 ) {
@@ -280,11 +339,18 @@ func workerLoop(
 		res := client.Execute(ctx, intended)
 		activeWorkers.Add(-1)
 		collector.Record(res)
+		inFlight.Add(-1)
 	}
 
 	execOne(first)
-	for intended := range tokens {
-		if ctx.Err() != nil {
+	for {
+		idleWorkers.Add(1)
+		intended, ok := <-tokens
+		idleWorkers.Add(-1)
+		if !ok || ctx.Err() != nil {
+			if ok {
+				inFlight.Add(-1)
+			}
 			return
 		}
 		execOne(intended)

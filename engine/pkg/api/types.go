@@ -18,11 +18,14 @@ const (
 
 // TargetConfig describes the HTTP endpoint under test.
 type TargetConfig struct {
-	URL       string            `json:"url"`
-	Method    string            `json:"method"`
-	Headers   map[string]string `json:"headers,omitempty"`
-	Body      string            `json:"body,omitempty"`
-	TimeoutMS int               `json:"timeout_ms"`
+	URL             string            `json:"url"`
+	Method          string            `json:"method"`
+	Headers         map[string]string `json:"headers,omitempty"`
+	Body            string            `json:"body,omitempty"`
+	TimeoutMS       int               `json:"timeout_ms"`
+	FollowRedirects *bool             `json:"follow_redirects,omitempty"`
+	InsecureTLS     bool              `json:"insecure_tls,omitempty"`
+	HTTP2           *bool             `json:"http2,omitempty"`
 }
 
 // PatternConfig selects a load pattern and its raw JSON parameters.
@@ -136,9 +139,12 @@ type Summary struct {
 	FinishedAt        time.Time     `json:"finished_at"`
 	Total             int64         `json:"total"`
 	Errors            int64         `json:"errors"`
+	Dropped           int64         `json:"dropped"`
 	AvgRPS            float64       `json:"avg_rps"`
 	LatencyMS         LatencyStats  `json:"latency_ms"`
 	StatusCodes       map[int]int64 `json:"status_codes"`
+	ErrorKinds        ErrorKinds    `json:"error_kinds"`
+	ThresholdsPassed  *bool         `json:"thresholds_passed,omitempty"`
 	MaxSustainableRPS *float64      `json:"max_sustainable_rps,omitempty"`
 	Breach            *Breach       `json:"breach,omitempty"`
 	Series            []Snapshot    `json:"series"`

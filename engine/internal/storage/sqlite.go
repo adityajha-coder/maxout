@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -143,9 +144,10 @@ func (s *SQLiteStore) MarkInterruptedFailed(ctx context.Context) error {
 	return nil
 }
 
-// SaveRun inserts or updates a run's metadata, config, and optional summary.
+// SaveRun inserts or updates a run's metadata, config (with sensitive headers masked), and optional summary.
 func (s *SQLiteStore) SaveRun(ctx context.Context, run api.RunDetails) error {
-	cfgJSON, err := json.Marshal(run.Config)
+	persistedCfg := redactConfigSecrets(run.Config)
+	cfgJSON, err := json.Marshal(persistedCfg)
 	if err != nil {
 		return fmt.Errorf("marshal run config: %w", err)
 	}
@@ -304,4 +306,31 @@ func (s *SQLiteStore) DeleteRun(ctx context.Context, id string) (bool, error) {
 		return false, fmt.Errorf("rows affected for delete %q: %w", id, err)
 	}
 	return n > 0, nil
+}
+
+const redactedMask = "••••••••"
+
+func redactConfigSecrets(cfg api.RunConfig) api.RunConfig {
+	out := cfg
+	if len(cfg.Target.Headers) > 0 {
+		masked := make(map[string]string, len(cfg.Target.Headers))
+		for k, v := range cfg.Target.Headers {
+			if isSensitiveHeader(k) && v != "" {
+				masked[k] = redactedMask
+			} else {
+				masked[k] = v
+			}
+		}
+		out.Target.Headers = masked
+	}
+	return out
+}
+
+func isSensitiveHeader(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "api-key", "x-auth-token":
+		return true
+	default:
+		return false
+	}
 }

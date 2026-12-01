@@ -120,3 +120,36 @@ func TestSQLiteStoreSaveGetListDelete(t *testing.T) {
 		t.Fatalf("expected r2 persisted across reopen, got %+v err=%v", list2, err)
 	}
 }
+
+func TestSQLiteStoreRedactsSensitiveHeaders(t *testing.T) {
+	store, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	run := sampleRunDetails("secret-1", time.Now().UTC(), api.StatusCompleted)
+	run.Config.Target.Headers = map[string]string{
+		"Authorization": "Bearer super-secret-token",
+		"X-Api-Key":     "key-12345",
+		"Content-Type":  "application/json",
+	}
+
+	if err := store.SaveRun(context.Background(), run); err != nil {
+		t.Fatalf("SaveRun() error = %v", err)
+	}
+
+	got, found, err := store.GetRun(context.Background(), "secret-1")
+	if err != nil || !found {
+		t.Fatalf("GetRun() found=%v err=%v", found, err)
+	}
+	if got.Config.Target.Headers["Authorization"] != redactedMask {
+		t.Fatalf("Authorization = %q, want redacted", got.Config.Target.Headers["Authorization"])
+	}
+	if got.Config.Target.Headers["X-Api-Key"] != redactedMask {
+		t.Fatalf("X-Api-Key = %q, want redacted", got.Config.Target.Headers["X-Api-Key"])
+	}
+	if got.Config.Target.Headers["Content-Type"] != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json", got.Config.Target.Headers["Content-Type"])
+	}
+}

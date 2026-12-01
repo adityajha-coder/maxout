@@ -52,7 +52,7 @@ func DownsampleSeries(series []api.Snapshot, maxPoints int) []api.Snapshot {
 
 func mergeBucket(bucket []api.Snapshot) api.Snapshot {
 	last := cloneSnapshot(bucket[len(bucket)-1])
-	var targetSum, actualSum, meanSum float64
+	var targetSum, actualSum, meanSum, errRateSum float64
 	minLat := bucket[0].LatencyMS.Min
 	p50, p90, p95, p99, maxLat := last.LatencyMS.P50, last.LatencyMS.P90, last.LatencyMS.P95, last.LatencyMS.P99, last.LatencyMS.Max
 	maxWorkers := last.ActiveWorkers
@@ -61,6 +61,7 @@ func mergeBucket(bucket []api.Snapshot) api.Snapshot {
 		targetSum += s.TargetRPS
 		actualSum += s.ActualRPS
 		meanSum += s.LatencyMS.Mean
+		errRateSum += s.ErrorRatePct
 		if s.LatencyMS.Min < minLat {
 			minLat = s.LatencyMS.Min
 		}
@@ -75,6 +76,7 @@ func mergeBucket(bucket []api.Snapshot) api.Snapshot {
 	n := float64(len(bucket))
 	last.TargetRPS = round2(targetSum / n)
 	last.ActualRPS = round2(actualSum / n)
+	last.ErrorRatePct = round2(errRateSum / n)
 	last.ActiveWorkers = maxWorkers
 	last.LatencyMS.Min = minLat
 	last.LatencyMS.Mean = round2(meanSum / n)

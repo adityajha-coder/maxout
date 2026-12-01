@@ -323,3 +323,45 @@ func TestRunnerBreakpointStopsOnBreach(t *testing.T) {
 		t.Fatalf("Breach.Reason = %q, want error_rate_pct", summary.Breach.Reason)
 	}
 }
+
+func TestRunnerThresholdsAndTailSnapshotOnShortRun(t *testing.T) {
+	ln := newPipeListener()
+	defer func() { _ = ln.Close() }()
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	pat, err := pattern.NewConstant(50, 150*time.Millisecond)
+	if err != nil {
+		t.Fatalf("NewConstant() error = %v", err)
+	}
+
+	cfg := api.RunConfig{
+		Target:         api.TargetConfig{URL: "http://pipe.local", Method: http.MethodGet, TimeoutMS: 2000},
+		MaxConcurrency: 10,
+		Thresholds:     &api.ThresholdsConfig{P95MS: 500, ErrorRatePct: 5},
+	}
+
+	summary, err := Run(context.Background(), cfg, pat, Options{
+		RunID:            "run-short-sla",
+		SnapshotInterval: 5 * time.Second,
+		DialContext:      ln.DialContext,
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if len(summary.Series) == 0 {
+		t.Fatalf("expected at least 1 trailing snapshot in Series on short run")
+	}
+	if summary.ThresholdsPassed == nil || *summary.ThresholdsPassed {
+		t.Fatalf("ThresholdsPassed = %v, want false", summary.ThresholdsPassed)
+	}
+	if summary.Breach == nil || summary.Breach.Reason != "error_rate_pct" {
+		t.Fatalf("Breach = %+v, want error_rate_pct", summary.Breach)
+	}
+}

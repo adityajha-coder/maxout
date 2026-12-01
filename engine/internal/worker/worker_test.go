@@ -131,3 +131,70 @@ func TestClientTimeout(t *testing.T) {
 		t.Fatalf("ErrKind = %q, want %q", res.ErrKind, ErrTimeout)
 	}
 }
+
+func TestClientHostRedirectAndBodyTimeout(t *testing.T) {
+	ln := newPipeListener()
+	defer func() { _ = ln.Close() }()
+
+	var gotHost string
+	var gotUA string
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/host":
+				gotHost = r.Host
+				gotUA = r.Header.Get("User-Agent")
+				w.WriteHeader(http.StatusOK)
+			case "/redirect":
+				http.Redirect(w, r, "/host", http.StatusFound)
+			case "/stalled-body":
+				w.Header().Set("Content-Length", "1024")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("part"))
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				select {
+				case <-time.After(200 * time.Millisecond):
+				case <-r.Context().Done():
+				}
+			}
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	noRedirect := false
+	client := NewClient(api.TargetConfig{
+		URL:             "http://pipe.local/host",
+		Method:          http.MethodGet,
+		Headers:         map[string]string{"Host": "api.prod.internal"},
+		TimeoutMS:       40,
+		FollowRedirects: &noRedirect,
+	}, 4)
+	client.SetDialContext(ln.DialContext)
+	defer client.Close()
+
+	res := client.Execute(context.Background(), time.Now())
+	if res.ErrKind != ErrNone || res.Status != http.StatusOK {
+		t.Fatalf("host test got err=%q status=%d", res.ErrKind, res.Status)
+	}
+	if gotHost != "api.prod.internal" {
+		t.Fatalf("server saw Host=%q, want api.prod.internal", gotHost)
+	}
+	if gotUA != "MaxOut/0.1" {
+		t.Fatalf("server saw User-Agent=%q, want MaxOut/0.1", gotUA)
+	}
+
+	client.target.URL = "http://pipe.local/redirect"
+	redirRes := client.Execute(context.Background(), time.Now())
+	if redirRes.ErrKind != ErrNone || redirRes.Status != http.StatusFound {
+		t.Fatalf("redirect test got err=%q status=%d, want 302", redirRes.ErrKind, redirRes.Status)
+	}
+
+	client.target.URL = "http://pipe.local/stalled-body"
+	bodyErrRes := client.Execute(context.Background(), time.Now())
+	if bodyErrRes.ErrKind != ErrTimeout || bodyErrRes.Status != 0 {
+		t.Fatalf("stalled-body got err=%q status=%d, want timeout and status 0", bodyErrRes.ErrKind, bodyErrRes.Status)
+	}
+}

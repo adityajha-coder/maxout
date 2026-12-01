@@ -42,6 +42,9 @@ type Collector struct {
 	lastSnapAt    time.Time
 	lastSnapTotal int64
 
+	snapHist   *hdrhistogram.Histogram
+	snapErrors int64
+
 	winHist    *hdrhistogram.Histogram
 	winTotal   int64
 	winErrors  int64
@@ -52,6 +55,7 @@ type Collector struct {
 func NewCollector(startedAt time.Time) *Collector {
 	return &Collector{
 		hist:        hdrhistogram.New(minLatencyUS, maxLatencyUS, histSigFigs),
+		snapHist:    hdrhistogram.New(minLatencyUS, maxLatencyUS, histSigFigs),
 		winHist:     hdrhistogram.New(minLatencyUS, maxLatencyUS, histSigFigs),
 		statusCodes: make(map[int]int64),
 		startedAt:   startedAt,
@@ -59,9 +63,14 @@ func NewCollector(startedAt time.Time) *Collector {
 	}
 }
 
-// Record records a single completed request Result, measuring latency from intended send time.
+// Record records a single completed request Result, measuring latency from request start
+// (falling back to Intended when Start is unset).
 func (c *Collector) Record(res worker.Result) {
-	latencyUS := res.End.Sub(res.Intended).Microseconds()
+	start := res.Start
+	if start.IsZero() {
+		start = res.Intended
+	}
+	latencyUS := res.End.Sub(start).Microseconds()
 	if latencyUS < minLatencyUS {
 		latencyUS = minLatencyUS
 	} else if latencyUS > maxLatencyUS {
@@ -74,6 +83,7 @@ func (c *Collector) Record(res worker.Result) {
 	c.total++
 	c.winTotal++
 	_ = c.hist.RecordValue(latencyUS)
+	_ = c.snapHist.RecordValue(latencyUS)
 	_ = c.winHist.RecordValue(latencyUS)
 
 	if res.Status > 0 {
@@ -81,6 +91,7 @@ func (c *Collector) Record(res worker.Result) {
 	}
 	if res.ErrKind != worker.ErrNone || res.Status >= 400 || res.Status == 0 {
 		c.errors++
+		c.snapErrors++
 		c.winErrors++
 	}
 
@@ -130,18 +141,31 @@ func (c *Collector) DrainWindow() WindowStats {
 	return stats
 }
 
-// Snapshot returns a point-in-time aggregated snapshot of all recorded metrics.
+// Total returns the total number of completed requests recorded so far.
+func (c *Collector) Total() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.total
+}
+
+// Snapshot returns an interval-accurate latency/RPS snapshot alongside cumulative totals.
 func (c *Collector) Snapshot(now time.Time, targetRPS float64, activeWorkers int) api.Snapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	elapsedWindow := now.Sub(c.lastSnapAt).Seconds()
+	intervalTotal := c.total - c.lastSnapTotal
+	intervalErrors := c.snapErrors
 	var actualRPS float64
 	if elapsedWindow > 0 {
-		actualRPS = float64(c.total-c.lastSnapTotal) / elapsedWindow
+		actualRPS = float64(intervalTotal) / elapsedWindow
 	}
+	latency := latencyStatsFromHist(c.snapHist)
+
 	c.lastSnapAt = now
 	c.lastSnapTotal = c.total
+	c.snapErrors = 0
+	c.snapHist.Reset()
 
 	return api.Snapshot{
 		TMS:           max(int64(0), now.Sub(c.startedAt).Milliseconds()),
@@ -151,8 +175,8 @@ func (c *Collector) Snapshot(now time.Time, targetRPS float64, activeWorkers int
 		Dropped:       c.dropped,
 		Total:         c.total,
 		Errors:        c.errors,
-		ErrorRatePct:  errorRatePct(c.errors, c.total),
-		LatencyMS:     c.latencyStatsLocked(),
+		ErrorRatePct:  errorRatePct(intervalErrors, intervalTotal),
+		LatencyMS:     latency,
 		StatusCodes:   maps.Clone(c.statusCodes),
 		ErrorKinds:    c.errorKinds,
 	}
@@ -179,25 +203,27 @@ func (c *Collector) Summary(runID string, status api.RunStatus, finishedAt time.
 		FinishedAt:  finishedAt.UTC(),
 		Total:       c.total,
 		Errors:      c.errors,
+		Dropped:     c.dropped,
 		AvgRPS:      round2(avgRPS),
-		LatencyMS:   c.latencyStatsLocked(),
+		LatencyMS:   latencyStatsFromHist(c.hist),
 		StatusCodes: maps.Clone(c.statusCodes),
+		ErrorKinds:  c.errorKinds,
 		Series:      series,
 	}
 }
 
-func (c *Collector) latencyStatsLocked() api.LatencyStats {
-	if c.hist.TotalCount() == 0 {
+func latencyStatsFromHist(h *hdrhistogram.Histogram) api.LatencyStats {
+	if h.TotalCount() == 0 {
 		return api.LatencyStats{}
 	}
 	return api.LatencyStats{
-		Min:  usToMS(float64(c.hist.Min())),
-		Mean: usToMS(c.hist.Mean()),
-		P50:  usToMS(float64(c.hist.ValueAtQuantile(50))),
-		P90:  usToMS(float64(c.hist.ValueAtQuantile(90))),
-		P95:  usToMS(float64(c.hist.ValueAtQuantile(95))),
-		P99:  usToMS(float64(c.hist.ValueAtQuantile(99))),
-		Max:  usToMS(float64(c.hist.Max())),
+		Min:  usToMS(float64(h.Min())),
+		Mean: usToMS(h.Mean()),
+		P50:  usToMS(float64(h.ValueAtQuantile(50))),
+		P90:  usToMS(float64(h.ValueAtQuantile(90))),
+		P95:  usToMS(float64(h.ValueAtQuantile(95))),
+		P99:  usToMS(float64(h.ValueAtQuantile(99))),
+		Max:  usToMS(float64(h.Max())),
 	}
 }
 
