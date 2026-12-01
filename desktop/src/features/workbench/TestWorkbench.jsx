@@ -22,6 +22,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { StopRunDialog } from '@/features/live-run/StopRunDialog';
 import { useRunStream } from '@/features/live-run/useRunStream';
@@ -34,13 +35,17 @@ import {
   isLocalOrPrivateHost,
   runFormSchema,
   toRunConfig,
+  toTargetConfig,
 } from '@/features/run-config/schema';
 import { api } from '@/lib/api-client';
 import { cn } from '@/lib/utils';
-import { DEFAULT_RUN_FORM_VALUES, useConfigStore } from '@/store/config-store';
 import { useRunStreamStore } from '@/store/run-stream-store';
 import { useSettingsStore } from '@/store/settings-store';
-import { getTabDisplayName, useWorkbenchStore } from '@/store/workbench-store';
+import {
+  DEFAULT_RUN_FORM_VALUES,
+  getTabDisplayName,
+  useWorkbenchStore,
+} from '@/store/workbench-store';
 import { LoadProfilePreview } from './LoadProfilePreview';
 import { PatternSelector } from './PatternSelector';
 import { ResultsPanel } from './ResultsPanel';
@@ -79,6 +84,15 @@ const PATTERN_FIELDS = {
   ],
 };
 
+function computeBreakpointDuration(bp) {
+  const start = Math.max(1, Number(bp?.start_rps) || 50);
+  const step = Math.max(1, Number(bp?.step_rps) || 50);
+  const stepDur = Math.max(1, Number(bp?.step_duration_s) || 10);
+  const maxRps = Math.max(start, Number(bp?.max_rps) || 5000);
+  const steps = Math.floor((maxRps - start) / step) + 1;
+  return Math.min(3600, Math.ceil(steps * stepDur));
+}
+
 function NumericInputField({
   control,
   name,
@@ -115,9 +129,34 @@ function NumericInputField({
   );
 }
 
+function TargetSwitchField({ control, name, label, disabled }) {
+  const id = `workbench-${name.replace(/\./g, '-')}`;
+  return (
+    <FormField
+      control={control}
+      name={name}
+      render={({ field }) => (
+        <FormItem className="flex items-center justify-between space-y-0 py-1.5">
+          <FormLabel htmlFor={id} className="cursor-pointer text-xs font-normal text-foreground">
+            {label}
+          </FormLabel>
+          <FormControl>
+            <Switch
+              id={id}
+              checked={Boolean(field.value)}
+              onCheckedChange={field.onChange}
+              disabled={disabled}
+            />
+          </FormControl>
+        </FormItem>
+      )}
+    />
+  );
+}
+
 function WorkbenchTabBar({ tabs, activeTabId, onSelectTab, onAddTab, onCloseTab }) {
   return (
-    <div className="flex items-end gap-1 overflow-x-auto border-b bg-muted/35 px-4 pt-2">
+    <div className="flex items-end gap-1 overflow-x-auto overflow-y-hidden border-b bg-muted/35 px-4 pt-2">
       {tabs.map((tab) => {
         const isCurrent = tab.id === activeTabId;
         const method = tab.config?.target?.method ?? 'GET';
@@ -137,9 +176,9 @@ function WorkbenchTabBar({ tabs, activeTabId, onSelectTab, onAddTab, onCloseTab 
               }
             }}
             className={cn(
-              'group flex h-8 max-w-[220px] shrink-0 cursor-pointer items-center gap-2 rounded-t-md border px-3 text-xs transition-colors',
+              'group relative flex h-8 max-w-[220px] shrink-0 cursor-pointer items-center gap-2 rounded-t-md border px-3 text-xs transition-colors',
               isCurrent
-                ? '-mb-px border-border border-b-background bg-background font-medium text-foreground'
+                ? 'top-px border-border border-b-background bg-background font-medium text-foreground'
                 : 'border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground',
             )}
           >
@@ -194,7 +233,6 @@ export function TestWorkbench({ routeRunId }) {
   const setTabResultsTab = useWorkbenchStore((s) => s.setTabResultsTab);
   const ensureDraftTab = useWorkbenchStore((s) => s.ensureDraftTab);
 
-  const setLastConfig = useConfigStore((s) => s.setLastConfig);
   const warnExternalHost = useSettingsStore((s) => s.warnExternalHost);
   const defaultDurationS = useSettingsStore((s) => s.defaultDurationS);
   const defaultMaxConcurrency = useSettingsStore((s) => s.defaultMaxConcurrency);
@@ -205,6 +243,7 @@ export function TestWorkbench({ routeRunId }) {
   const [configTab, setConfigTab] = useState('pattern');
   const [confirmValues, setConfirmValues] = useState(null);
   const [topPaneHeight, setTopPaneHeight] = useState(null);
+  const [probeState, setProbeState] = useState(null);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
   const activeTabRef = useRef(activeTab);
@@ -289,11 +328,40 @@ export function TestWorkbench({ routeRunId }) {
   });
   const showBody = BODY_METHODS.has(method);
   const isBreakpoint = patternType === 'breakpoint';
+  const targetUrl = watchedValues?.target?.url ?? '';
+  const hasUrl = Boolean(targetUrl.trim());
+  const isLocalTarget = hasUrl ? isLocalOrPrivateHost(targetUrl.trim()) : null;
+  const probeKey = `${activeTab.id}|${method}|${targetUrl}`;
+  const visibleProbe = probeState?.key === probeKey ? probeState.result : null;
+
+  const probeMutation = useMutation({
+    mutationFn: ({ target }) => api.probeTarget(target),
+    onSuccess: (result, variables) => {
+      setProbeState({ key: variables.key, result });
+    },
+    onError: (error) => {
+      toast.error(error?.message ?? 'Probe failed');
+    },
+  });
+
+  const handleProbe = async () => {
+    const valid = await form.trigger([
+      'target.url',
+      'target.method',
+      'target.headers',
+      'target.timeout_ms',
+    ]);
+    if (!valid) return;
+    const values = form.getValues();
+    probeMutation.mutate({
+      key: `${activeTab.id}|${values.target.method}|${values.target.url}`,
+      target: toTargetConfig(values),
+    });
+  };
 
   const startMutation = useMutation({
     mutationFn: (values) => api.createRun(toRunConfig(values)),
     onSuccess: ({ id }, values) => {
-      setLastConfig(values);
       bindTabToRun(activeTabRef.current.id, id, values);
       setConfirmValues(null);
       hydratedRunRef.current = id;
@@ -326,7 +394,7 @@ export function TestWorkbench({ routeRunId }) {
       setConfigTab('body');
       return;
     }
-    if (errors?.target?.timeout_ms) {
+    if (errors?.target?.timeout_ms || errors?.warmup_s || errors?.abort_on_error_rate_pct) {
       setConfigTab('limits');
       return;
     }
@@ -336,7 +404,6 @@ export function TestWorkbench({ routeRunId }) {
   const handleSave = () => {
     const values = form.getValues();
     saveTab(activeTab.id, values);
-    setLastConfig(values);
     toast.success('Test saved');
   };
 
@@ -410,22 +477,41 @@ export function TestWorkbench({ routeRunId }) {
             className={cn('shrink-0', topPaneHeight && 'overflow-y-auto')}
           >
             <div className="space-y-3 px-6 pt-3 pb-0">
-              <div className="flex items-center gap-1.5 text-xs">
-                <span className="text-muted-foreground">Tests /</span>
-                <FormField
-                  control={form.control}
-                  name="name"
-                  render={({ field }) => (
-                    <input
-                      type="text"
-                      aria-label="Test name"
-                      placeholder={displayName === 'Untitled test' ? 'Untitled test' : displayName}
-                      disabled={isActive}
-                      className="min-w-[140px] rounded px-1.5 py-0.5 text-xs font-medium text-foreground placeholder:text-muted-foreground hover:bg-muted/50 focus:bg-background focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-70"
-                      {...field}
-                    />
+              <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-muted-foreground">Tests /</span>
+                  <FormField
+                    control={form.control}
+                    name="name"
+                    render={({ field }) => (
+                      <input
+                        type="text"
+                        aria-label="Test name"
+                        placeholder={
+                          displayName === 'Untitled test' ? 'Untitled test' : displayName
+                        }
+                        disabled={isActive}
+                        className="min-w-[140px] rounded px-1.5 py-0.5 text-xs font-medium text-foreground placeholder:text-muted-foreground hover:bg-muted/50 focus:bg-background focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-70"
+                        {...field}
+                      />
+                    )}
+                  />
+                </div>
+
+                <div className="flex items-center gap-4 tabular-nums">
+                  {visibleProbe && (
+                    <span className={visibleProbe.ok ? 'text-success' : 'text-destructive'}>
+                      {visibleProbe.status
+                        ? `${visibleProbe.status}${visibleProbe.protocol ? ` · ${visibleProbe.protocol}` : ''} · ${visibleProbe.latency_ms} ms`
+                        : `${visibleProbe.err_kind ?? 'error'} · ${visibleProbe.latency_ms} ms`}
+                    </span>
                   )}
-                />
+                  {hasUrl && (
+                    <span className="text-muted-foreground">
+                      {isLocalTarget ? 'Local' : 'Deployed'}
+                    </span>
+                  )}
+                </div>
               </div>
 
               <div className="flex flex-wrap items-start gap-2">
@@ -506,6 +592,19 @@ export function TestWorkbench({ routeRunId }) {
                   <Button
                     type="button"
                     variant="outline"
+                    onClick={handleProbe}
+                    disabled={isActive || probeMutation.isPending}
+                    className="h-9 px-3.5"
+                  >
+                    {probeMutation.isPending && (
+                      <Loader2Icon className="animate-spin" aria-hidden="true" />
+                    )}
+                    Probe
+                  </Button>
+
+                  <Button
+                    type="button"
+                    variant="outline"
                     onClick={handleSave}
                     disabled={isActive}
                     className="h-9 px-4"
@@ -558,10 +657,84 @@ export function TestWorkbench({ routeRunId }) {
                     <PatternSelector
                       value={patternType}
                       disabled={isActive}
-                      onChange={(nextType) =>
-                        form.setValue('patternType', nextType, { shouldDirty: true })
-                      }
+                      onChange={(nextType) => {
+                        form.setValue('patternType', nextType, { shouldDirty: true });
+                        if (nextType === 'breakpoint') {
+                          const needed = computeBreakpointDuration(form.getValues('breakpoint'));
+                          const currentDur = Number(form.getValues('duration_s')) || 0;
+                          if (currentDur < needed) {
+                            form.setValue('duration_s', needed, { shouldDirty: true });
+                          }
+                        }
+                      }}
                     />
+
+                    {isBreakpoint && (
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs text-muted-foreground">Stop on</span>
+                          <div className="inline-flex items-center rounded-md bg-muted p-0.5">
+                            {[
+                              { id: 'sla', label: 'Healthy SLA' },
+                              { id: 'crash', label: 'Until crash' },
+                            ].map((mode) => {
+                              const isCrashMode = Number(watchedValues?.thresholds?.p95_ms) === 0;
+                              const selected =
+                                (mode.id === 'crash' && isCrashMode) ||
+                                (mode.id === 'sla' && !isCrashMode);
+                              return (
+                                <button
+                                  key={mode.id}
+                                  type="button"
+                                  disabled={isActive}
+                                  onClick={() => {
+                                    if (mode.id === 'crash') {
+                                      form.setValue('thresholds.p95_ms', 0, { shouldDirty: true });
+                                      form.setValue('thresholds.error_rate_pct', 25, {
+                                        shouldDirty: true,
+                                      });
+                                    } else {
+                                      form.setValue('thresholds.p95_ms', 500, {
+                                        shouldDirty: true,
+                                      });
+                                      form.setValue('thresholds.error_rate_pct', 1, {
+                                        shouldDirty: true,
+                                      });
+                                    }
+                                  }}
+                                  className={cn(
+                                    'rounded-[5px] border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-60',
+                                    selected
+                                      ? 'border-border bg-background text-foreground'
+                                      : 'border-transparent text-muted-foreground hover:text-foreground',
+                                  )}
+                                >
+                                  {mode.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {(() => {
+                          const needed = computeBreakpointDuration(watchedValues?.breakpoint);
+                          const currentDur = Number(watchedValues?.duration_s) || 0;
+                          if (currentDur >= needed) return null;
+                          return (
+                            <button
+                              type="button"
+                              disabled={isActive}
+                              onClick={() =>
+                                form.setValue('duration_s', needed, { shouldDirty: true })
+                              }
+                              className="text-xs text-primary hover:underline disabled:opacity-60"
+                            >
+                              Fit {needed}s to reach Max RPS
+                            </button>
+                          );
+                        })()}
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                       {patternParamFields.map((param) => (
@@ -659,49 +832,95 @@ export function TestWorkbench({ routeRunId }) {
               )}
 
               {configTab === 'limits' && (
-                <div className="grid max-w-2xl grid-cols-1 gap-3 sm:grid-cols-3">
-                  <NumericInputField
-                    control={form.control}
-                    name="duration_s"
-                    label={isBreakpoint ? 'Max duration (s)' : 'Duration (s)'}
-                    min={1}
-                    placeholder="60"
-                    disabled={isActive}
-                  />
-                  <NumericInputField
-                    control={form.control}
-                    name="max_concurrency"
-                    label="Max concurrency"
-                    min={1}
-                    max={100000}
-                    step={1}
-                    placeholder="500"
-                    disabled={isActive}
-                  />
-                  <NumericInputField
-                    control={form.control}
-                    name="target.timeout_ms"
-                    label="Timeout (ms)"
-                    min={100}
-                    step={1}
-                    placeholder="5000"
-                    disabled={isActive}
-                  />
-                  <NumericInputField
-                    control={form.control}
-                    name="thresholds.p95_ms"
-                    label="Max p95 latency (ms)"
-                    placeholder="500"
-                    disabled={isActive}
-                  />
-                  <NumericInputField
-                    control={form.control}
-                    name="thresholds.error_rate_pct"
-                    label="Max error rate (%)"
-                    max={100}
-                    placeholder="1.0"
-                    disabled={isActive}
-                  />
+                <div className="max-w-2xl space-y-5">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <NumericInputField
+                      control={form.control}
+                      name="duration_s"
+                      label={isBreakpoint ? 'Max duration (s)' : 'Duration (s)'}
+                      min={1}
+                      placeholder="60"
+                      disabled={isActive}
+                    />
+                    <NumericInputField
+                      control={form.control}
+                      name="max_concurrency"
+                      label="Max concurrency"
+                      min={1}
+                      max={100000}
+                      step={1}
+                      placeholder="500"
+                      disabled={isActive}
+                    />
+                    <NumericInputField
+                      control={form.control}
+                      name="target.timeout_ms"
+                      label="Timeout (ms)"
+                      min={100}
+                      step={1}
+                      placeholder="5000"
+                      disabled={isActive}
+                    />
+                    <NumericInputField
+                      control={form.control}
+                      name="thresholds.p95_ms"
+                      label="Max p95 latency (ms)"
+                      placeholder="500"
+                      disabled={isActive}
+                    />
+                    <NumericInputField
+                      control={form.control}
+                      name="thresholds.error_rate_pct"
+                      label="Max error rate (%)"
+                      max={100}
+                      placeholder="1.0"
+                      disabled={isActive}
+                    />
+                    <NumericInputField
+                      control={form.control}
+                      name="warmup_s"
+                      label="Warm-up (s)"
+                      min={0}
+                      placeholder="0"
+                      disabled={isActive}
+                    />
+                    <NumericInputField
+                      control={form.control}
+                      name="abort_on_error_rate_pct"
+                      label="Safety abort error (%)"
+                      min={0}
+                      max={100}
+                      placeholder="0"
+                      disabled={isActive}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-x-8 gap-y-1 border-t pt-4 sm:grid-cols-2">
+                    <TargetSwitchField
+                      control={form.control}
+                      name="target.http2"
+                      label="HTTP/2"
+                      disabled={isActive}
+                    />
+                    <TargetSwitchField
+                      control={form.control}
+                      name="target.follow_redirects"
+                      label="Follow redirects"
+                      disabled={isActive}
+                    />
+                    <TargetSwitchField
+                      control={form.control}
+                      name="target.insecure_tls"
+                      label="Allow self-signed TLS"
+                      disabled={isActive}
+                    />
+                    <TargetSwitchField
+                      control={form.control}
+                      name="target.disable_keepalives"
+                      label="Disable keep-alive"
+                      disabled={isActive}
+                    />
+                  </div>
                 </div>
               )}
             </div>

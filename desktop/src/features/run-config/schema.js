@@ -57,6 +57,10 @@ export const runFormSchema = z
         .number({ invalid_type_error: 'Timeout must be a number' })
         .int('Timeout must be a whole number')
         .min(100, 'Timeout must be at least 100 ms'),
+      follow_redirects: z.boolean().default(true),
+      insecure_tls: z.boolean().default(false),
+      http2: z.boolean().default(true),
+      disable_keepalives: z.boolean().default(false),
     }),
     patternType: z.enum(['constant', 'ramp', 'step', 'spike', 'breakpoint']),
     constant: z.object({ rps: z.coerce.number() }),
@@ -79,6 +83,7 @@ export const runFormSchema = z
       max_rps: z.coerce.number(),
     }),
     duration_s: positiveNum('Duration'),
+    warmup_s: nonNegNum('Warm-up'),
     max_concurrency: z.coerce
       .number({ invalid_type_error: 'Max concurrency must be a number' })
       .int('Max concurrency must be a whole number')
@@ -88,8 +93,16 @@ export const runFormSchema = z
       p95_ms: nonNegNum('p95 threshold'),
       error_rate_pct: nonNegNum('Error rate threshold').max(100, 'Must be <= 100%'),
     }),
+    abort_on_error_rate_pct: nonNegNum('Safety abort threshold').max(100, 'Must be <= 100%'),
   })
   .superRefine((data, ctx) => {
+    if (Number.isFinite(data.warmup_s) && data.warmup_s >= data.duration_s) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['warmup_s'],
+        message: 'Warm-up must be less than duration',
+      });
+    }
     const checkPositive = (val, path, label) => {
       if (!Number.isFinite(val) || val <= 0) {
         ctx.addIssue({
@@ -162,32 +175,46 @@ export const runFormSchema = z
  * Converts validated form values into the engine `POST /runs` payload.
  * @param {z.infer<typeof runFormSchema>} values
  */
-export function toRunConfig(values) {
+export function toTargetConfig(values) {
   const headers = {};
-  for (const row of values.target.headers) {
+  for (const row of values.target.headers ?? []) {
     const key = row.key.trim();
     if (key) headers[key] = row.value;
   }
 
+  return {
+    url: values.target.url.trim(),
+    method: values.target.method,
+    headers,
+    body: BODY_METHODS.has(values.target.method) ? values.target.body : '',
+    timeout_ms: Number(values.target.timeout_ms) || 5000,
+    follow_redirects: values.target.follow_redirects ?? true,
+    insecure_tls: Boolean(values.target.insecure_tls),
+    http2: values.target.http2 ?? true,
+    disable_keepalives: Boolean(values.target.disable_keepalives),
+  };
+}
+
+/**
+ * Converts validated form values into the engine `POST /runs` payload.
+ * @param {z.infer<typeof runFormSchema>} values
+ */
+export function toRunConfig(values) {
   const parsedUrl = new URL(values.target.url.trim());
   const defaultName = `${values.target.method} ${parsedUrl.hostname}`;
 
   return {
     name: values.name.trim() || defaultName,
-    target: {
-      url: values.target.url.trim(),
-      method: values.target.method,
-      headers,
-      body: BODY_METHODS.has(values.target.method) ? values.target.body : '',
-      timeout_ms: values.target.timeout_ms,
-    },
+    target: toTargetConfig(values),
     pattern: {
       type: values.patternType,
       params: values[values.patternType],
     },
     duration_s: values.duration_s,
+    warmup_s: values.warmup_s ?? 0,
     max_concurrency: values.max_concurrency,
     thresholds: values.thresholds,
+    abort_on_error_rate_pct: values.abort_on_error_rate_pct ?? 0,
   };
 }
 
@@ -214,6 +241,10 @@ export function fromRunConfig(config, fallback) {
       headers: headerEntries.map(([key, value]) => ({ key, value: String(value ?? '') })),
       body: config?.target?.body ?? '',
       timeout_ms: config?.target?.timeout_ms ?? fallback.target.timeout_ms,
+      follow_redirects: config?.target?.follow_redirects ?? fallback.target.follow_redirects,
+      insecure_tls: config?.target?.insecure_tls ?? fallback.target.insecure_tls,
+      http2: config?.target?.http2 ?? fallback.target.http2,
+      disable_keepalives: config?.target?.disable_keepalives ?? fallback.target.disable_keepalives,
     },
     patternType,
     [patternType]: {
@@ -221,11 +252,13 @@ export function fromRunConfig(config, fallback) {
       ...(config?.pattern?.params ?? {}),
     },
     duration_s: config?.duration_s ?? fallback.duration_s,
+    warmup_s: config?.warmup_s ?? fallback.warmup_s,
     max_concurrency: config?.max_concurrency ?? fallback.max_concurrency,
     thresholds: {
       ...fallback.thresholds,
       ...(config?.thresholds ?? {}),
     },
+    abort_on_error_rate_pct: config?.abort_on_error_rate_pct ?? fallback.abort_on_error_rate_pct,
   };
 }
 

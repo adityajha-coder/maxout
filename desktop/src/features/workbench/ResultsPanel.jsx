@@ -31,6 +31,10 @@ function formatBreachLine(breach) {
       return `Breached error rate at ${breach.at_rps} req/s (${breach.value}%)`;
     case 'dropped_pct':
       return `Breached dropped limit at ${breach.at_rps} req/s (${breach.value}%)`;
+    case 'target_unreachable':
+      return `Target crashed or unreachable at ${breach.at_rps} req/s (connection refused)`;
+    case 'safety_abort_error_rate':
+      return `Safety aborted at ${breach.at_rps} req/s (${breach.value}% errors)`;
     default:
       return `Breached ${breach.reason} at ${breach.at_rps} req/s (${breach.value})`;
   }
@@ -74,8 +78,10 @@ function SummaryContent({ run }) {
 
   const isFinished = status === 'completed' || status === 'stopped' || status === 'failed';
   const latency = (isFinished && summary ? summary.latency_ms : latestSnapshot?.latency_ms) ?? null;
-  const errorKinds = latestSnapshot?.error_kinds;
-  const dropped = latestSnapshot?.dropped ?? 0;
+  const errorKinds =
+    (isFinished && summary?.error_kinds ? summary.error_kinds : latestSnapshot?.error_kinds) ??
+    null;
+  const dropped = (isFinished && summary ? (summary.dropped ?? 0) : latestSnapshot?.dropped) ?? 0;
   const hasNetworkBreakdown =
     dropped > 0 ||
     (errorKinds &&
@@ -141,6 +147,51 @@ function SummaryContent({ run }) {
               <div className="text-xs text-muted-foreground">Dropped</div>
               <div className="text-sm font-semibold tabular-nums">{dropped.toLocaleString()}</div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {summary?.steps?.length > 0 && (
+        <div className="space-y-3">
+          <h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+            Step capacity breakdown
+          </h3>
+          <div className="overflow-x-auto rounded-md border">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b bg-muted/40 text-muted-foreground">
+                <tr>
+                  <th className="px-3 py-2 font-medium">Step</th>
+                  <th className="px-3 py-2 font-medium">Target</th>
+                  <th className="px-3 py-2 font-medium">Actual</th>
+                  <th className="px-3 py-2 font-medium">p95 latency</th>
+                  <th className="px-3 py-2 font-medium">Errors</th>
+                  <th className="px-3 py-2 font-medium">Result</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y tabular-nums">
+                {summary.steps.map((step) => (
+                  <tr key={step.step}>
+                    <td className="px-3 py-2 font-medium">#{step.step}</td>
+                    <td className="px-3 py-2">{step.target_rps.toLocaleString()} req/s</td>
+                    <td className="px-3 py-2">{step.actual_rps.toFixed(1)} req/s</td>
+                    <td className="px-3 py-2">{step.p95_ms.toFixed(1)} ms</td>
+                    <td className="px-3 py-2">{step.error_rate_pct.toFixed(2)}%</td>
+                    <td
+                      className={cn(
+                        'px-3 py-2 font-medium capitalize',
+                        step.status === 'passed'
+                          ? 'text-success'
+                          : step.status === 'breached'
+                            ? 'text-destructive'
+                            : 'text-muted-foreground',
+                      )}
+                    >
+                      {step.status}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       )}
@@ -320,10 +371,29 @@ export function ResultsPanel({ runId, runQuery, activeTab, onTabChange }) {
 
             {hasBreakpointResult && (
               <div className="space-y-1 rounded-md border bg-muted/40 px-5 py-4">
-                <div className="text-xl font-semibold tracking-tight tabular-nums">
-                  Max sustainable load: ~{Math.round(summary.max_sustainable_rps)} req/s
+                <div className="flex flex-wrap items-baseline justify-between gap-4">
+                  <div className="text-xl font-semibold tracking-tight tabular-nums">
+                    Max sustainable load: ~{Math.round(summary.max_sustainable_rps)} req/s
+                  </div>
+                  {summary.peak_rps > 0 && (
+                    <div className="text-xs text-muted-foreground tabular-nums">
+                      Peak achieved: {Math.round(summary.peak_rps).toLocaleString()} req/s
+                    </div>
+                  )}
                 </div>
                 <p className="text-sm text-muted-foreground">{formatBreachLine(summary.breach)}</p>
+              </div>
+            )}
+
+            {!hasBreakpointResult && summary?.breach && (
+              <div className="rounded-md border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+                {formatBreachLine(summary.breach)}
+              </div>
+            )}
+
+            {!hasBreakpointResult && summary?.thresholds_passed === true && (
+              <div className="rounded-md border px-4 py-2.5 text-xs font-medium text-success">
+                Thresholds passed
               </div>
             )}
 

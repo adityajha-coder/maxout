@@ -1,7 +1,33 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { DEFAULT_RUN_FORM_VALUES } from './config-store';
 import { useSettingsStore } from './settings-store';
+
+// Default form state
+export const DEFAULT_RUN_FORM_VALUES = {
+  name: '',
+  target: {
+    url: '',
+    method: 'GET',
+    headers: [],
+    body: '',
+    timeout_ms: 5000,
+    follow_redirects: true,
+    insecure_tls: false,
+    http2: true,
+    disable_keepalives: false,
+  },
+  patternType: 'constant',
+  constant: { rps: 100 },
+  ramp: { start_rps: 10, end_rps: 500 },
+  step: { start_rps: 50, step_rps: 50, step_duration_s: 10 },
+  spike: { base_rps: 50, spike_rps: 500, spike_at_s: 20, spike_duration_s: 5 },
+  breakpoint: { start_rps: 50, step_rps: 50, step_duration_s: 10, max_rps: 5000 },
+  duration_s: 60,
+  warmup_s: 0,
+  max_concurrency: 500,
+  thresholds: { p95_ms: 500, error_rate_pct: 1 },
+  abort_on_error_rate_pct: 0,
+};
 
 function nextTabId() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -155,6 +181,15 @@ export const useWorkbenchStore = create(
           tabs: state.tabs.map((tab) => (tab.id === tabId ? { ...tab, resultsTab } : tab)),
         })),
 
+      applyTestDefaults: (defaults) =>
+        set((state) => ({
+          tabs: state.tabs.map((tab) =>
+            !tab.runId && !tab.saved && !tab.config?.target?.url?.trim()
+              ? { ...tab, config: { ...tab.config, ...defaults } }
+              : tab,
+          ),
+        })),
+
       ensureDraftTab: () => {
         const state = get();
         const active = state.tabs.find((t) => t.id === state.activeTabId);
@@ -180,6 +215,31 @@ export const useWorkbenchStore = create(
         tabs: state.tabs,
         activeTabId: state.activeTabId,
       }),
+      merge: (persisted, current) => {
+        if (!persisted || typeof persisted !== 'object' || !Array.isArray(persisted.tabs)) {
+          return current;
+        }
+        const normalizedTabs = persisted.tabs.map((tab) => ({
+          ...tab,
+          config: {
+            ...DEFAULT_RUN_FORM_VALUES,
+            ...tab.config,
+            target: {
+              ...DEFAULT_RUN_FORM_VALUES.target,
+              ...(tab.config?.target ?? {}),
+            },
+            thresholds: {
+              ...DEFAULT_RUN_FORM_VALUES.thresholds,
+              ...(tab.config?.thresholds ?? {}),
+            },
+          },
+        }));
+        return {
+          ...current,
+          tabs: normalizedTabs.length > 0 ? normalizedTabs : current.tabs,
+          activeTabId: persisted.activeTabId ?? current.activeTabId,
+        };
+      },
     },
   ),
 );

@@ -27,6 +27,15 @@ export const healthSchema = z.object({
 
 export const createRunSchema = z.object({ id: z.string().min(1) });
 
+export const probeResultSchema = z.object({
+  ok: z.boolean(),
+  status: z.number().int().nullish(),
+  latency_ms: z.number(),
+  protocol: z.string().nullish(),
+  err_kind: z.string().nullish(),
+  error: z.string().nullish(),
+});
+
 export const runStatusSchema = z.enum(['pending', 'running', 'completed', 'stopped', 'failed']);
 
 export const patternSchema = z.discriminatedUnion('type', [
@@ -72,11 +81,17 @@ export const runConfigSchema = z.object({
     headers: z.record(z.string(), z.string()).nullish(),
     body: z.string().nullish(),
     timeout_ms: z.number(),
+    follow_redirects: z.boolean().nullish(),
+    insecure_tls: z.boolean().nullish(),
+    http2: z.boolean().nullish(),
+    disable_keepalives: z.boolean().nullish(),
   }),
   pattern: patternSchema,
   duration_s: z.number(),
+  warmup_s: z.number().nullish(),
   max_concurrency: z.number(),
   thresholds: z.object({ p95_ms: z.number(), error_rate_pct: z.number() }).nullish(),
+  abort_on_error_rate_pct: z.number().nullish(),
 });
 
 export const latencySchema = z.object({
@@ -110,6 +125,18 @@ export const stepEventSchema = z.object({ step: count, target_rps: z.number() })
 /** SSE `error` event. */
 export const streamErrorSchema = z.object({ code: z.string(), message: z.string() });
 
+export const stepResultSchema = z.object({
+  step: count,
+  target_rps: z.number(),
+  actual_rps: z.number(),
+  total: count,
+  errors: count,
+  dropped: count,
+  p95_ms: z.number(),
+  error_rate_pct: z.number(),
+  status: z.string(),
+});
+
 /** SSE `done` event, also embedded in run details once a run has finished. */
 export const summarySchema = z.object({
   run_id: z.string(),
@@ -118,11 +145,16 @@ export const summarySchema = z.object({
   finished_at: z.string(),
   total: count,
   errors: count,
+  dropped: count.nullish(),
   avg_rps: z.number(),
+  peak_rps: z.number().nullish(),
   latency_ms: latencySchema,
   status_codes: countMap,
+  error_kinds: z.object({ timeout: count, connection: count, dns: count, other: count }).nullish(),
+  thresholds_passed: z.boolean().nullish(),
   max_sustainable_rps: z.number().nullish(),
   breach: z.object({ reason: z.string(), at_rps: z.number(), value: z.number() }).nullish(),
+  steps: z.array(stepResultSchema).nullish(),
   // A Go nil slice serialises to null.
   series: z
     .array(snapshotSchema)

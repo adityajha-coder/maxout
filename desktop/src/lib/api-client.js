@@ -3,6 +3,7 @@ import {
   createRunSchema,
   errorBodySchema,
   healthSchema,
+  probeResultSchema,
   runDetailsSchema,
   runListSchema,
 } from './schemas';
@@ -28,11 +29,6 @@ const unreachable = (cause) =>
   new ApiError({ code: 'unreachable', message: 'Engine unreachable', cause });
 
 async function getTransport() {
-  // The DEV check lets Vite drop the mock from production builds.
-  if (import.meta.env.DEV && import.meta.env.VITE_ENGINE_MOCK === 'true') {
-    const { mockFetch } = await import('./mock-engine');
-    return mockFetch;
-  }
   return (url, init) => fetch(url, init);
 }
 
@@ -134,6 +130,10 @@ const runPath = (id) => `/runs/${encodeURIComponent(id)}`;
 export const api = {
   /** GET /health */
   getHealth: ({ signal } = {}) => request('/health', { schema: healthSchema, signal }),
+
+  /** POST /probe */
+  probeTarget: (target, { signal } = {}) =>
+    request('/probe', { method: 'POST', body: target, schema: probeResultSchema, signal }),
 
   /** POST /runs. Rejects with status 409 when a run is already active. */
   createRun: (config) =>
