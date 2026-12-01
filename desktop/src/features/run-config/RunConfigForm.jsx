@@ -28,6 +28,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { api } from '@/lib/api-client';
 import { cn } from '@/lib/utils';
 import { useConfigStore } from '@/store/config-store';
+import { useSettingsStore } from '@/store/settings-store';
 import { HeadersField } from './HeadersField';
 import { HostConfirmDialog } from './HostConfirmDialog';
 import { PatternTabs } from './PatternTabs';
@@ -43,6 +44,7 @@ export function RunConfigForm() {
   const navigate = useNavigate();
   const lastConfig = useConfigStore((s) => s.lastConfig);
   const setLastConfig = useConfigStore((s) => s.setLastConfig);
+  const warnExternalHost = useSettingsStore((s) => s.warnExternalHost);
   const [confirmValues, setConfirmValues] = useState(null);
 
   const form = useForm({
@@ -69,7 +71,7 @@ export function RunConfigForm() {
   });
 
   const handleSubmit = (values) => {
-    if (!isLocalOrPrivateHost(values.target.url)) {
+    if (warnExternalHost && !isLocalOrPrivateHost(values.target.url)) {
       setConfirmValues(values);
       return;
     }

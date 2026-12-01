@@ -1,9 +1,11 @@
+import { useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider } from 'react-router';
 import { router } from '@/app/routes';
 import { ErrorBoundary } from '@/components/error-boundary';
 import { ThemeProvider, useTheme } from '@/components/theme-provider';
 import { Toaster } from '@/components/ui/sonner';
+import { applyReduceMotion, useSettingsStore } from '@/store/settings-store';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -19,6 +21,12 @@ function ThemedToaster() {
 }
 
 export default function App() {
+  const reduceMotion = useSettingsStore((s) => s.reduceMotion);
+
+  useEffect(() => {
+    applyReduceMotion(reduceMotion);
+  }, [reduceMotion]);
+
   return (
     <ThemeProvider>
       <ErrorBoundary>

@@ -27,6 +27,13 @@ export const useConfigStore = create(
     (set) => ({
       lastConfig: DEFAULT_RUN_FORM_VALUES,
       setLastConfig: (values) => set({ lastConfig: values }),
+      applyTestDefaults: (defaults) =>
+        set((state) => ({
+          lastConfig: {
+            ...state.lastConfig,
+            ...defaults,
+          },
+        })),
       resetConfig: () => set({ lastConfig: DEFAULT_RUN_FORM_VALUES }),
     }),
     {

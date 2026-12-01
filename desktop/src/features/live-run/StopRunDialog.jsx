@@ -10,22 +10,37 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { useSettingsStore } from '@/store/settings-store';
 
-export function StopRunDialog({ status, isPending, onConfirm }) {
+export function StopRunDialog({ status, isPending, onConfirm, className }) {
+  const confirmStop = useSettingsStore((s) => s.confirmStop);
   const isStopping = status === 'stopping' || isPending;
+
+  const triggerButton = (
+    <Button
+      type="button"
+      variant="destructive"
+      size="sm"
+      disabled={isStopping}
+      className={className}
+      onClick={confirmStop ? undefined : onConfirm}
+    >
+      {isStopping ? (
+        <Loader2Icon className="animate-spin" aria-hidden="true" />
+      ) : (
+        <SquareIcon className="h-3.5 w-3.5" aria-hidden="true" />
+      )}
+      {isStopping ? 'Stopping' : 'Stop'}
+    </Button>
+  );
+
+  if (!confirmStop) {
+    return triggerButton;
+  }
 
   return (
     <AlertDialog>
-      <AlertDialogTrigger asChild>
-        <Button type="button" variant="destructive" size="sm" disabled={isStopping}>
-          {isStopping ? (
-            <Loader2Icon className="animate-spin" aria-hidden="true" />
-          ) : (
-            <SquareIcon className="h-3.5 w-3.5" aria-hidden="true" />
-          )}
-          {isStopping ? 'Stopping' : 'Stop'}
-        </Button>
-      </AlertDialogTrigger>
+      <AlertDialogTrigger asChild>{triggerButton}</AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Stop running test?</AlertDialogTitle>
