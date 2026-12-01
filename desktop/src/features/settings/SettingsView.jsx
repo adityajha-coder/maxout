@@ -9,8 +9,8 @@ import { Switch } from '@/components/ui/switch';
 import { api } from '@/lib/api-client';
 import { getEngineInfo, isTauri } from '@/lib/engine';
 import { cn } from '@/lib/utils';
-import { useConfigStore } from '@/store/config-store';
 import { useSettingsStore } from '@/store/settings-store';
+import { useWorkbenchStore } from '@/store/workbench-store';
 
 const APP_VERSION = '0.1.0';
 
@@ -45,9 +45,6 @@ const SHORTCUT_GROUPS = [
 ];
 
 function getEngineMode() {
-  if (import.meta.env.VITE_USE_MOCK === 'true') {
-    return 'Mock';
-  }
   return isTauri() ? 'Desktop' : 'Local dev';
 }
 
@@ -177,7 +174,7 @@ function GeneralSection() {
   const setDefaultDurationS = useSettingsStore((s) => s.setDefaultDurationS);
   const defaultMaxConcurrency = useSettingsStore((s) => s.defaultMaxConcurrency);
   const setDefaultMaxConcurrency = useSettingsStore((s) => s.setDefaultMaxConcurrency);
-  const applyTestDefaults = useConfigStore((s) => s.applyTestDefaults);
+  const applyTestDefaults = useWorkbenchStore((s) => s.applyTestDefaults);
 
   return (
     <div className="space-y-8">

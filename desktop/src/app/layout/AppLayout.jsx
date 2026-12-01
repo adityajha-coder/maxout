@@ -47,8 +47,6 @@ function usePageTitle() {
   useEffect(() => {
     document.title = `${title} · MaxOut`;
   }, [title]);
-
-  return title;
 }
 
 /**
@@ -96,31 +94,7 @@ export default function AppLayout() {
   const [open, setOpen] = useState(readSidebarOpen);
   const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
   const [isResizing, setIsResizing] = useState(false);
-  const title = usePageTitle();
-
-  useEffect(() => {
-    if (!isTauri()) return;
-    let unlisten;
-    let active = true;
-
-    import('@tauri-apps/api/event').then(({ listen }) =>
-      listen('engine-crashed', () => {
-        resetEngineInfo();
-        toast.error('Engine stopped unexpectedly');
-      }).then((fn) => {
-        if (active) {
-          unlisten = fn;
-        } else {
-          fn();
-        }
-      }),
-    );
-
-    return () => {
-      active = false;
-      unlisten?.();
-    };
-  }, []);
+  usePageTitle();
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -177,16 +151,13 @@ export default function AppLayout() {
       />
       <CommandPalette />
       <SidebarInset className="min-w-0">
-        <header className="flex h-14 shrink-0 items-center gap-2 border-b px-6">
-          {/* Narrow windows hide the sidebar, so it needs a way back in. */}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <SidebarTrigger className="-ml-2 md:hidden" />
-            </TooltipTrigger>
-            <TooltipContent side="right">Toggle sidebar</TooltipContent>
-          </Tooltip>
-          <h1 className="text-sm font-medium">{title}</h1>
-        </header>
+        {/* Narrow windows hide the sidebar, so keep an unobtrusive mobile trigger without a top bar. */}
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <SidebarTrigger className="fixed left-3 top-2.5 z-20 md:hidden" />
+          </TooltipTrigger>
+          <TooltipContent side="right">Toggle sidebar</TooltipContent>
+        </Tooltip>
         <EngineGate>
           <PageTransition>
             <Outlet />
