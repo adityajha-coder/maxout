@@ -1,5 +1,5 @@
-import { RunConfigForm } from '@/features/run-config/RunConfigForm';
+import { TestWorkbench } from '@/features/workbench/TestWorkbench';
 
 export default function NewTestPage() {
-  return <RunConfigForm />;
+  return <TestWorkbench />;
 }

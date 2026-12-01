@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
-export function HeadersField() {
+export function HeadersField({ disabled = false }) {
   const { control } = useFormContext();
   const { fields, append, remove } = useFieldArray({
     control,
@@ -22,6 +22,7 @@ export function HeadersField() {
           variant="ghost"
           size="sm"
           className="h-7 px-2 text-xs"
+          disabled={disabled}
           onClick={() => append({ key: '', value: '' })}
         >
           <PlusIcon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -39,7 +40,12 @@ export function HeadersField() {
                 render={({ field }) => (
                   <FormItem className="flex-1 space-y-1">
                     <FormControl>
-                      <Input placeholder="Header name" aria-label="Header name" {...field} />
+                      <Input
+                        placeholder="Header name"
+                        aria-label="Header name"
+                        disabled={disabled}
+                        {...field}
+                      />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -51,7 +57,12 @@ export function HeadersField() {
                 render={({ field }) => (
                   <FormItem className="flex-1 space-y-1">
                     <FormControl>
-                      <Input placeholder="Value" aria-label="Header value" {...field} />
+                      <Input
+                        placeholder="Value"
+                        aria-label="Header value"
+                        disabled={disabled}
+                        {...field}
+                      />
                     </FormControl>
                   </FormItem>
                 )}
@@ -64,6 +75,7 @@ export function HeadersField() {
                     size="icon"
                     className="h-9 w-9 shrink-0"
                     aria-label="Remove header"
+                    disabled={disabled}
                     onClick={() => remove(index)}
                   >
                     <XIcon className="h-4 w-4" aria-hidden="true" />

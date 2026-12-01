@@ -1,5 +1,7 @@
-import { LiveRunView } from '@/features/live-run/LiveRunView';
+import { useParams } from 'react-router';
+import { TestWorkbench } from '@/features/workbench/TestWorkbench';
 
 export default function RunPage() {
-  return <LiveRunView />;
+  const { id } = useParams();
+  return <TestWorkbench routeRunId={id} />;
 }

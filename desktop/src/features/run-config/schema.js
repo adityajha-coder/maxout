@@ -192,6 +192,44 @@ export function toRunConfig(values) {
 }
 
 /**
+ * Converts an engine `RunConfig` (e.g. from `GET /runs/:id`) back into form values.
+ * @param {Record<string, unknown>} config
+ * @param {Record<string, unknown>} fallback
+ */
+export function fromRunConfig(config, fallback) {
+  const headerEntries = config?.target?.headers ? Object.entries(config.target.headers) : [];
+  const patternType = PATTERN_TYPES.includes(config?.pattern?.type)
+    ? config.pattern.type
+    : fallback.patternType;
+
+  return {
+    ...fallback,
+    name: config?.name ?? fallback.name,
+    target: {
+      ...fallback.target,
+      url: config?.target?.url ?? fallback.target.url,
+      method: HTTP_METHODS.includes(config?.target?.method)
+        ? config.target.method
+        : fallback.target.method,
+      headers: headerEntries.map(([key, value]) => ({ key, value: String(value ?? '') })),
+      body: config?.target?.body ?? '',
+      timeout_ms: config?.target?.timeout_ms ?? fallback.target.timeout_ms,
+    },
+    patternType,
+    [patternType]: {
+      ...fallback[patternType],
+      ...(config?.pattern?.params ?? {}),
+    },
+    duration_s: config?.duration_s ?? fallback.duration_s,
+    max_concurrency: config?.max_concurrency ?? fallback.max_concurrency,
+    thresholds: {
+      ...fallback.thresholds,
+      ...(config?.thresholds ?? {}),
+    },
+  };
+}
+
+/**
  * Checks whether a URL targets localhost or a private/link-local network address.
  * @param {string} urlString
  * @returns {boolean}
