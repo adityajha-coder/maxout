@@ -8,3 +8,4 @@ desktop/node_modules/
 *.exe
 *.local
 .DS_Store
+demo-server/

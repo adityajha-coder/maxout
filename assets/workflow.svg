@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" role="img" aria-label="MaxOut load testing workflow">
+  <defs>
+    <marker id="wf-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#9ca3af" />
+    </marker>
+    <style>
+      .bg { fill: #0d1117; }
+      .group { fill: #24292e; stroke: #484f58; stroke-width: 1; rx: 6; }
+      .group-title { fill: #e6edf3; font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .in-card { fill: #162138; stroke: #4c5a8a; stroke-width: 1.1; rx: 4; }
+      .stage-blue { fill: #0e3a5c; stroke: #2b78a3; stroke-width: 1.2; rx: 4; }
+      .stage-teal { fill: #0e4a4d; stroke: #2f9a8f; stroke-width: 1.2; rx: 4; }
+      .out-card { fill: #1c2026; stroke: #7a6d48; stroke-width: 1.1; rx: 4; }
+      .card-title { fill: #f3f4f6; font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .card-sub { fill: #c9d1d9; font: 400 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    </style>
+  </defs>
+
+  <rect class="bg" width="960" height="440" rx="12" />
+
+  <!-- Left Container: Test Input -->
+  <rect class="group" x="28" y="56" width="190" height="328" />
+  <text class="group-title" x="123" y="78" text-anchor="middle">Test Input</text>
+
+  <rect class="in-card" x="46" y="94" width="154" height="80" />
+  <text class="card-title" x="123" y="119" text-anchor="middle">Target Request</text>
+  <text class="card-sub" x="123" y="138" text-anchor="middle">Method, URL &amp; Body</text>
+  <text class="card-sub" x="123" y="155" text-anchor="middle">Headers &amp; {{uuid}}</text>
+
+  <rect class="in-card" x="46" y="190" width="154" height="80" />
+  <text class="card-title" x="123" y="215" text-anchor="middle">Load Pattern</text>
+  <text class="card-sub" x="123" y="234" text-anchor="middle">Constant, Ramp, Step</text>
+  <text class="card-sub" x="123" y="251" text-anchor="middle">Spike &amp; Breakpoint</text>
+
+  <rect class="in-card" x="46" y="286" width="154" height="80" />
+  <text class="card-title" x="123" y="311" text-anchor="middle">Limits &amp; Guard</text>
+  <text class="card-sub" x="123" y="330" text-anchor="middle">Concurrency &amp; Warmup</text>
+  <text class="card-sub" x="123" y="347" text-anchor="middle">SLA &amp; Safety Abort</text>
+
+  <!-- Orthogonal input connectors -->
+  <path d="M 200 134 L 228 134 L 228 214 L 252 214" fill="none" stroke="#9ca3af" stroke-width="1.3" marker-end="url(#wf-arrow)" />
+  <line x1="200" y1="230" x2="252" y2="230" stroke="#9ca3af" stroke-width="1.3" marker-end="url(#wf-arrow)" />
+  <path d="M 200 326 L 228 326 L 228 246 L 252 246" fill="none" stroke="#9ca3af" stroke-width="1.3" marker-end="url(#wf-arrow)" />
+
+  <!-- Center Container: MaxOut Engine -->
+  <rect class="group" x="256" y="164" width="452" height="112" />
+  <text class="group-title" x="482" y="186" text-anchor="middle">MaxOut Engine</text>
+
+  <rect class="stage-blue" x="272" y="200" width="128" height="58" />
+  <text class="card-title" x="336" y="225" text-anchor="middle">1. Probe &amp;</text>
+  <text class="card-title" x="336" y="242" text-anchor="middle">Validate</text>
+
+  <line x1="400" y1="229" x2="414" y2="229" stroke="#9ca3af" stroke-width="1.3" marker-end="url(#wf-arrow)" />
+
+  <rect class="stage-blue" x="418" y="200" width="128" height="58" />
+  <text class="card-title" x="482" y="225" text-anchor="middle">2. Open-Loop</text>
+  <text class="card-title" x="482" y="242" text-anchor="middle">Load Pacer</text>
+
+  <line x1="546" y1="229" x2="560" y2="229" stroke="#9ca3af" stroke-width="1.3" marker-end="url(#wf-arrow)" />
+
+  <rect class="stage-teal" x="564" y="200" width="128" height="58" />
+  <text class="card-title" x="628" y="225" text-anchor="middle">3. Evaluator &amp;</text>
+  <text class="card-title" x="628" y="242" text-anchor="middle">Metrics Stream</text>
+
+  <!-- Center to Right connector -->
+  <line x1="708" y1="229" x2="742" y2="229" stroke="#9ca3af" stroke-width="1.3" marker-end="url(#wf-arrow)" />
+
+  <!-- Right Container: Live Output -->
+  <rect class="group" x="746" y="24" width="186" height="392" />
+  <text class="group-title" x="839" y="46" text-anchor="middle">Live Output</text>
+
+  <rect class="out-card" x="762" y="62" width="154" height="74" />
+  <text class="card-title" x="839" y="92" text-anchor="middle">Probe Check</text>
+  <text class="card-sub" x="839" y="112" text-anchor="middle">Status, HTTP/2 &amp; RTT</text>
+
+  <rect class="out-card" x="762" y="148" width="154" height="74" />
+  <text class="card-title" x="839" y="178" text-anchor="middle">SSE Charts &amp; Stats</text>
+  <text class="card-sub" x="839" y="198" text-anchor="middle">500ms RPS &amp; p50-p99</text>
+
+  <rect class="out-card" x="762" y="234" width="154" height="74" />
+  <text class="card-title" x="839" y="264" text-anchor="middle">Capacity Breakdown</text>
+  <text class="card-sub" x="839" y="284" text-anchor="middle">SLA Breach or Crash</text>
+
+  <rect class="out-card" x="762" y="320" width="154" height="74" />
+  <text class="card-title" x="839" y="350" text-anchor="middle">SQLite History</text>
+  <text class="card-sub" x="839" y="370" text-anchor="middle">Saved Local Runs</text>
+</svg>
