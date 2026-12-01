@@ -21,12 +21,13 @@ const (
 
 // WindowStats holds aggregated metrics for a single evaluation window.
 type WindowStats struct {
-	Total        int64
-	Errors       int64
-	Dropped      int64
-	P95MS        float64
-	ErrorRatePct float64
-	DroppedPct   float64
+	Total            int64
+	Errors           int64
+	Dropped          int64
+	ConnectionErrors int64
+	P95MS            float64
+	ErrorRatePct     float64
+	DroppedPct       float64
 }
 
 // Collector safely aggregates worker Results across concurrent goroutines.
@@ -39,28 +40,55 @@ type Collector struct {
 	statusCodes   map[int]int64
 	errorKinds    api.ErrorKinds
 	startedAt     time.Time
+	warmupUntil   time.Time
 	lastSnapAt    time.Time
 	lastSnapTotal int64
+	peakActualRPS float64
+
+	sumHist        *hdrhistogram.Histogram
+	sumTotal       int64
+	sumErrors      int64
+	sumDropped     int64
+	sumStatusCodes map[int]int64
+	sumErrorKinds  api.ErrorKinds
 
 	snapHist   *hdrhistogram.Histogram
 	snapErrors int64
 
-	winHist    *hdrhistogram.Histogram
-	winTotal   int64
-	winErrors  int64
-	winDropped int64
+	winHist       *hdrhistogram.Histogram
+	winTotal      int64
+	winErrors     int64
+	winDropped    int64
+	winConnErrors int64
+
+	stepHist    *hdrhistogram.Histogram
+	stepTotal   int64
+	stepErrors  int64
+	stepDropped int64
+	stepStart   time.Time
 }
 
 // NewCollector creates a metrics Collector anchored at startedAt.
 func NewCollector(startedAt time.Time) *Collector {
 	return &Collector{
-		hist:        hdrhistogram.New(minLatencyUS, maxLatencyUS, histSigFigs),
-		snapHist:    hdrhistogram.New(minLatencyUS, maxLatencyUS, histSigFigs),
-		winHist:     hdrhistogram.New(minLatencyUS, maxLatencyUS, histSigFigs),
-		statusCodes: make(map[int]int64),
-		startedAt:   startedAt,
-		lastSnapAt:  startedAt,
+		hist:           hdrhistogram.New(minLatencyUS, maxLatencyUS, histSigFigs),
+		sumHist:        hdrhistogram.New(minLatencyUS, maxLatencyUS, histSigFigs),
+		snapHist:       hdrhistogram.New(minLatencyUS, maxLatencyUS, histSigFigs),
+		winHist:        hdrhistogram.New(minLatencyUS, maxLatencyUS, histSigFigs),
+		stepHist:       hdrhistogram.New(minLatencyUS, maxLatencyUS, histSigFigs),
+		statusCodes:    make(map[int]int64),
+		sumStatusCodes: make(map[int]int64),
+		startedAt:      startedAt,
+		lastSnapAt:     startedAt,
+		stepStart:      startedAt,
 	}
+}
+
+// SetWarmupUntil excludes requests completing before cutoff from Summary aggregates while preserving live telemetry.
+func (c *Collector) SetWarmupUntil(cutoff time.Time) {
+	c.mu.Lock()
+	c.warmupUntil = cutoff
+	c.mu.Unlock()
 }
 
 // Record records a single completed request Result, measuring latency from request start
@@ -82,17 +110,21 @@ func (c *Collector) Record(res worker.Result) {
 
 	c.total++
 	c.winTotal++
+	c.stepTotal++
 	_ = c.hist.RecordValue(latencyUS)
 	_ = c.snapHist.RecordValue(latencyUS)
 	_ = c.winHist.RecordValue(latencyUS)
+	_ = c.stepHist.RecordValue(latencyUS)
 
 	if res.Status > 0 {
 		c.statusCodes[res.Status]++
 	}
-	if res.ErrKind != worker.ErrNone || res.Status >= 400 || res.Status == 0 {
+	isErr := res.ErrKind != worker.ErrNone || res.Status >= 400 || res.Status == 0
+	if isErr {
 		c.errors++
 		c.snapErrors++
 		c.winErrors++
+		c.stepErrors++
 	}
 
 	switch res.ErrKind {
@@ -100,18 +132,45 @@ func (c *Collector) Record(res worker.Result) {
 		c.errorKinds.Timeout++
 	case worker.ErrConnection:
 		c.errorKinds.Connection++
+		c.winConnErrors++
 	case worker.ErrDNS:
 		c.errorKinds.DNS++
 	case worker.ErrOther:
 		c.errorKinds.Other++
 	}
+
+	if c.warmupUntil.IsZero() || !res.End.Before(c.warmupUntil) {
+		c.sumTotal++
+		_ = c.sumHist.RecordValue(latencyUS)
+		if res.Status > 0 {
+			c.sumStatusCodes[res.Status]++
+		}
+		if isErr {
+			c.sumErrors++
+		}
+		switch res.ErrKind {
+		case worker.ErrTimeout:
+			c.sumErrorKinds.Timeout++
+		case worker.ErrConnection:
+			c.sumErrorKinds.Connection++
+		case worker.ErrDNS:
+			c.sumErrorKinds.DNS++
+		case worker.ErrOther:
+			c.sumErrorKinds.Other++
+		}
+	}
 }
 
 // RecordDropped increments the dropped-request counter when workers are saturated.
 func (c *Collector) RecordDropped() {
+	now := time.Now()
 	c.mu.Lock()
 	c.dropped++
 	c.winDropped++
+	c.stepDropped++
+	if c.warmupUntil.IsZero() || !now.Before(c.warmupUntil) {
+		c.sumDropped++
+	}
 	c.mu.Unlock()
 }
 
@@ -126,19 +185,56 @@ func (c *Collector) DrainWindow() WindowStats {
 	}
 	attempts := c.winTotal + c.winDropped
 	stats := WindowStats{
-		Total:        c.winTotal,
-		Errors:       c.winErrors,
-		Dropped:      c.winDropped,
-		P95MS:        p95MS,
-		ErrorRatePct: errorRatePct(c.winErrors, c.winTotal),
-		DroppedPct:   errorRatePct(c.winDropped, attempts),
+		Total:            c.winTotal,
+		Errors:           c.winErrors,
+		Dropped:          c.winDropped,
+		ConnectionErrors: c.winConnErrors,
+		P95MS:            p95MS,
+		ErrorRatePct:     errorRatePct(c.winErrors, c.winTotal),
+		DroppedPct:       errorRatePct(c.winDropped, attempts),
 	}
 
 	c.winHist.Reset()
 	c.winTotal = 0
 	c.winErrors = 0
 	c.winDropped = 0
+	c.winConnErrors = 0
 	return stats
+}
+
+// DrainStep records aggregated performance for a completed load step and resets the step accumulators.
+func (c *Collector) DrainStep(now time.Time, step int, targetRPS float64, status string) api.StepResult {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	elapsed := now.Sub(c.stepStart).Seconds()
+	actualRPS := 0.0
+	if elapsed > 0 {
+		actualRPS = float64(c.stepTotal) / elapsed
+	}
+	p95MS := 0.0
+	if c.stepHist.TotalCount() > 0 {
+		p95MS = usToMS(float64(c.stepHist.ValueAtQuantile(95)))
+	}
+
+	res := api.StepResult{
+		Step:         step,
+		TargetRPS:    targetRPS,
+		ActualRPS:    round2(actualRPS),
+		Total:        c.stepTotal,
+		Errors:       c.stepErrors,
+		Dropped:      c.stepDropped,
+		P95MS:        p95MS,
+		ErrorRatePct: errorRatePct(c.stepErrors, c.stepTotal),
+		Status:       status,
+	}
+
+	c.stepHist.Reset()
+	c.stepTotal = 0
+	c.stepErrors = 0
+	c.stepDropped = 0
+	c.stepStart = now
+	return res
 }
 
 // Total returns the total number of completed requests recorded so far.
@@ -159,6 +255,9 @@ func (c *Collector) Snapshot(now time.Time, targetRPS float64, activeWorkers int
 	var actualRPS float64
 	if elapsedWindow > 0 {
 		actualRPS = float64(intervalTotal) / elapsedWindow
+	}
+	if actualRPS > c.peakActualRPS {
+		c.peakActualRPS = actualRPS
 	}
 	latency := latencyStatsFromHist(c.snapHist)
 
@@ -182,32 +281,39 @@ func (c *Collector) Snapshot(now time.Time, targetRPS float64, activeWorkers int
 	}
 }
 
-// Summary returns the finalized run summary using all recorded metrics.
+// Summary returns the finalized run summary using post-warmup metrics (or all metrics if warmup_s == 0).
 func (c *Collector) Summary(runID string, status api.RunStatus, finishedAt time.Time, series []api.Snapshot) api.Summary {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	elapsed := finishedAt.Sub(c.startedAt).Seconds()
+	measureStart := c.startedAt
+	if !c.warmupUntil.IsZero() && c.warmupUntil.Before(finishedAt) {
+		measureStart = c.warmupUntil
+	}
+	elapsed := finishedAt.Sub(measureStart).Seconds()
 	var avgRPS float64
 	if elapsed > 0 {
-		avgRPS = float64(c.total) / elapsed
+		avgRPS = float64(c.sumTotal) / elapsed
 	}
 	if series == nil {
 		series = []api.Snapshot{}
 	}
+
+	peakRPS := max(avgRPS, c.peakActualRPS)
 
 	return api.Summary{
 		RunID:       runID,
 		Status:      status,
 		StartedAt:   c.startedAt.UTC(),
 		FinishedAt:  finishedAt.UTC(),
-		Total:       c.total,
-		Errors:      c.errors,
-		Dropped:     c.dropped,
+		Total:       c.sumTotal,
+		Errors:      c.sumErrors,
+		Dropped:     c.sumDropped,
 		AvgRPS:      round2(avgRPS),
-		LatencyMS:   latencyStatsFromHist(c.hist),
-		StatusCodes: maps.Clone(c.statusCodes),
-		ErrorKinds:  c.errorKinds,
+		PeakRPS:     round2(peakRPS),
+		LatencyMS:   latencyStatsFromHist(c.sumHist),
+		StatusCodes: maps.Clone(c.sumStatusCodes),
+		ErrorKinds:  c.sumErrorKinds,
 		Series:      series,
 	}
 }

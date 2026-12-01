@@ -164,3 +164,40 @@ func TestCollectorSnapshotUsesIntervalMetrics(t *testing.T) {
 		t.Fatalf("unexpected Summary dropped=%d errorKinds=%+v", sum.Dropped, sum.ErrorKinds)
 	}
 }
+
+func TestCollectorWarmupExcludedFromSummary(t *testing.T) {
+	base := time.Now()
+	c := NewCollector(base)
+	c.SetWarmupUntil(base.Add(2 * time.Second))
+
+	// Cold-start warmup error + slow latency before cutoff.
+	c.Record(worker.Result{
+		Intended: base,
+		Start:    base,
+		End:      base.Add(400 * time.Millisecond),
+		Status:   500,
+	})
+	// Steady-state requests after warmup cutoff.
+	after := base.Add(2500 * time.Millisecond)
+	for range 4 {
+		c.Record(worker.Result{
+			Intended: after,
+			Start:    after,
+			End:      after.Add(5 * time.Millisecond),
+			Status:   200,
+		})
+	}
+
+	snap := c.Snapshot(base.Add(3*time.Second), 10, 0)
+	if snap.Total != 5 || snap.Errors != 1 {
+		t.Fatalf("live Snapshot total=%d errors=%d, want 5 and 1", snap.Total, snap.Errors)
+	}
+
+	sum := c.Summary("run-warmup", api.StatusCompleted, base.Add(4*time.Second), []api.Snapshot{snap})
+	if sum.Total != 4 || sum.Errors != 0 || sum.LatencyMS.Max > 10 {
+		t.Fatalf("Summary should exclude warmup: total=%d errors=%d max=%.2f", sum.Total, sum.Errors, sum.LatencyMS.Max)
+	}
+	if sum.AvgRPS != 2 {
+		t.Fatalf("AvgRPS = %v, want 2.0 over 2s steady window", sum.AvgRPS)
+	}
+}

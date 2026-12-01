@@ -39,11 +39,17 @@ func Validate(cfg *api.RunConfig) error {
 		return fmt.Errorf("config must not be nil")
 	}
 
-	if err := validateTarget(&cfg.Target); err != nil {
+	if err := ValidateTarget(&cfg.Target); err != nil {
 		return err
 	}
 	if cfg.DurationS <= 0 {
 		return fmt.Errorf("duration_s must be > 0")
+	}
+	if cfg.WarmupS < 0 || cfg.WarmupS >= cfg.DurationS {
+		return fmt.Errorf("warmup_s must be >= 0 and < duration_s")
+	}
+	if cfg.AbortOnErrorRatePct < 0 || cfg.AbortOnErrorRatePct > 100 {
+		return fmt.Errorf("abort_on_error_rate_pct must be between 0 and 100")
 	}
 	if cfg.MaxConcurrency < MinConcurrency || cfg.MaxConcurrency > MaxConcurrencyCap {
 		return fmt.Errorf("max_concurrency must be between %d and %d", MinConcurrency, MaxConcurrencyCap)
@@ -65,7 +71,11 @@ func Validate(cfg *api.RunConfig) error {
 	return validatePattern(cfg.Pattern)
 }
 
-func validateTarget(target *api.TargetConfig) error {
+// ValidateTarget normalizes defaults and validates TargetConfig for both runs and single probes.
+func ValidateTarget(target *api.TargetConfig) error {
+	if target == nil {
+		return fmt.Errorf("target must not be nil")
+	}
 	u, err := url.Parse(strings.TrimSpace(target.URL))
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return fmt.Errorf("target.url must be a valid http or https URL with a host")

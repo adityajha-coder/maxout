@@ -5,6 +5,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -196,5 +198,56 @@ func TestClientHostRedirectAndBodyTimeout(t *testing.T) {
 	bodyErrRes := client.Execute(context.Background(), time.Now())
 	if bodyErrRes.ErrKind != ErrTimeout || bodyErrRes.Status != 0 {
 		t.Fatalf("stalled-body got err=%q status=%d, want timeout and status 0", bodyErrRes.ErrKind, bodyErrRes.Status)
+	}
+}
+
+func TestClientTemplatesAndProbe(t *testing.T) {
+	ln := newPipeListener()
+	defer func() { _ = ln.Close() }()
+
+	var gotQuery string
+	var gotHeader string
+	var gotBody string
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotQuery = r.URL.RawQuery
+			gotHeader = r.Header.Get("X-Req-Seq")
+			b, _ := io.ReadAll(r.Body)
+			gotBody = string(b)
+			w.WriteHeader(http.StatusOK)
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	client := NewClient(api.TargetConfig{
+		URL:       "http://pipe.local/items?n={{rand:10:20}}&ts={{timestamp}}",
+		Method:    http.MethodPost,
+		Headers:   map[string]string{"X-Req-Seq": "{{seq}}"},
+		Body:      `{"id":"{{uuid}}"}`,
+		TimeoutMS: 1000,
+	}, 2)
+	client.SetDialContext(ln.DialContext)
+	defer client.Close()
+
+	probe := client.Probe(context.Background())
+	if !probe.OK || probe.Status != http.StatusOK || probe.Protocol == "" {
+		t.Fatalf("unexpected probe result: %+v", probe)
+	}
+	if !strings.Contains(gotQuery, "n=") || !strings.Contains(gotQuery, "ts=") || strings.Contains(gotQuery, "{{") {
+		t.Fatalf("expected expanded URL query, got %q", gotQuery)
+	}
+	if gotHeader != "1" {
+		t.Fatalf("X-Req-Seq = %q, want 1", gotHeader)
+	}
+	if strings.Contains(gotBody, "{{uuid}}") || len(gotBody) < 40 {
+		t.Fatalf("expected expanded uuid body, got %q", gotBody)
+	}
+
+	// Verify rand range bounds from query string.
+	nStr := strings.TrimPrefix(strings.Split(gotQuery, "&")[0], "n=")
+	nVal, err := strconv.Atoi(nStr)
+	if err != nil || nVal < 10 || nVal > 20 {
+		t.Fatalf("rand value = %q, want 10..20", nStr)
 	}
 }

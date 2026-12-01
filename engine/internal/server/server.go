@@ -60,6 +60,7 @@ func New(mgr *runner.Manager, opts Options) *Server {
 	r.Use(authMiddleware(opts.Token))
 
 	r.Get("/health", s.handleHealth)
+	r.Post("/probe", s.handleProbe)
 	r.Post("/runs", s.handleCreateRun)
 	r.Get("/runs", s.handleListRuns)
 	r.Get("/runs/{id}", s.handleGetRun)
@@ -80,6 +81,20 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		Status:  "ok",
 		Version: s.opts.Version,
 	})
+}
+
+func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
+	var target api.TargetConfig
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&target); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "invalid request body")
+		return
+	}
+	result, err := s.mgr.Probe(r.Context(), target)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_target", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {

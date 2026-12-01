@@ -57,6 +57,11 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 
 	startedAt := time.Now()
 	collector := metrics.NewCollector(startedAt)
+	var warmupUntil time.Time
+	if cfg.WarmupS > 0 {
+		warmupUntil = startedAt.Add(time.Duration(cfg.WarmupS * float64(time.Second)))
+		collector.SetWarmupUntil(warmupUntil)
+	}
 
 	tokens := make(chan time.Time, cfg.MaxConcurrency)
 	var activeWorkers atomic.Int64
@@ -96,22 +101,41 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 	}()
 
 	bpPat, isBP := pat.(*pattern.Breakpoint)
+	stepProvider, hasSteps := pat.(pattern.StepProvider)
 	var ev *breakpoint.Evaluator
 	var bpTriggered atomic.Bool
-	if isBP {
-		thresholds := breakpoint.DefaultThresholds()
-		if cfg.Thresholds != nil {
-			thresholds = *cfg.Thresholds
+
+	var stepMu sync.Mutex
+	var stepResults []api.StepResult
+	var activeStep int
+	var activeStepRPS float64
+
+	if hasSteps {
+		if isBP {
+			thresholds := breakpoint.DefaultThresholds()
+			if cfg.Thresholds != nil {
+				thresholds = *cfg.Thresholds
+			}
+			ev = breakpoint.NewEvaluator(breakpoint.Config{Thresholds: thresholds})
 		}
-		ev = breakpoint.NewEvaluator(breakpoint.Config{Thresholds: thresholds})
-		evalInterval := breakpoint.EvalInterval(bpPat.StepDuration())
+
+		evalInterval := 100 * time.Millisecond
+		if isBP {
+			evalInterval = breakpoint.EvalInterval(bpPat.StepDuration())
+		}
 
 		auxWG.Add(1)
 		go func() {
 			defer auxWG.Done()
-			prevStep, prevRPS, ok := bpPat.StepAt(0)
+			prevStep, prevRPS, ok := stepProvider.StepAt(0)
 			if ok {
-				ev.BeginStep(prevStep, prevRPS)
+				stepMu.Lock()
+				activeStep = prevStep
+				activeStepRPS = prevRPS
+				stepMu.Unlock()
+				if isBP {
+					ev.BeginStep(prevStep, prevRPS)
+				}
 			}
 
 			ticker := time.NewTicker(evalInterval)
@@ -122,16 +146,94 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 				case <-auxCtx.Done():
 					return
 				case now := <-ticker.C:
+					elapsed := now.Sub(startedAt)
+					if isBP {
+						win := collector.DrainWindow()
+						if warmupUntil.IsZero() || !now.Before(warmupUntil) {
+							if prevStep > 0 && ev.Evaluate(prevStep, prevRPS, win) {
+								res := collector.DrainStep(now, prevStep, prevRPS, "breached")
+								stepMu.Lock()
+								stepResults = append(stepResults, res)
+								activeStep = 0
+								stepMu.Unlock()
+								bpTriggered.Store(true)
+								runCancel()
+								return
+							}
+						}
+					}
+
+					if step, rps, ok := stepProvider.StepAt(elapsed); ok && step != prevStep {
+						if prevStep > 0 {
+							res := collector.DrainStep(now, prevStep, prevRPS, "passed")
+							stepMu.Lock()
+							stepResults = append(stepResults, res)
+							stepMu.Unlock()
+						}
+						prevStep = step
+						prevRPS = rps
+						stepMu.Lock()
+						activeStep = step
+						activeStepRPS = rps
+						stepMu.Unlock()
+						if isBP {
+							ev.BeginStep(step, rps)
+						}
+					}
+				}
+			}
+		}()
+	}
+
+	var safetyTriggered atomic.Bool
+	var safetyMu sync.Mutex
+	var safetyBreach *api.Breach
+	if !isBP && cfg.AbortOnErrorRatePct > 0 {
+		auxWG.Add(1)
+		go func() {
+			defer auxWG.Done()
+			ticker := time.NewTicker(500 * time.Millisecond)
+			defer ticker.Stop()
+
+			consecutive := 0
+			for {
+				select {
+				case <-auxCtx.Done():
+					return
+				case now := <-ticker.C:
 					win := collector.DrainWindow()
-					if prevStep > 0 && ev.Evaluate(prevStep, prevRPS, win) {
-						bpTriggered.Store(true)
+					if !warmupUntil.IsZero() && now.Before(warmupUntil) {
+						consecutive = 0
+						continue
+					}
+					if win.Total >= 5 && win.ConnectionErrors == win.Total {
+						safetyMu.Lock()
+						safetyBreach = &api.Breach{
+							Reason: "target_unreachable",
+							AtRPS:  pat.RateAt(now.Sub(startedAt)),
+							Value:  100,
+						}
+						safetyMu.Unlock()
+						safetyTriggered.Store(true)
 						runCancel()
 						return
 					}
-					if step, rps, ok := bpPat.StepAt(now.Sub(startedAt)); ok && step != prevStep {
-						ev.BeginStep(step, rps)
-						prevStep = step
-						prevRPS = rps
+					if win.Total >= 10 && win.ErrorRatePct > cfg.AbortOnErrorRatePct {
+						consecutive++
+						if consecutive >= 2 {
+							safetyMu.Lock()
+							safetyBreach = &api.Breach{
+								Reason: "safety_abort_error_rate",
+								AtRPS:  pat.RateAt(now.Sub(startedAt)),
+								Value:  win.ErrorRatePct,
+							}
+							safetyMu.Unlock()
+							safetyTriggered.Store(true)
+							runCancel()
+							return
+						}
+					} else {
+						consecutive = 0
 					}
 				}
 			}
@@ -170,7 +272,13 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 	}
 
 	summary := collector.Summary(opts.RunID, status, finishedAt, finalSeries)
-	if isBP {
+	if safetyTriggered.Load() {
+		passed := false
+		summary.ThresholdsPassed = &passed
+		safetyMu.Lock()
+		summary.Breach = safetyBreach
+		safetyMu.Unlock()
+	} else if isBP {
 		completedWithoutBreach := status == api.StatusCompleted && !bpTriggered.Load()
 		maxRPS, breach := ev.Result(completedWithoutBreach)
 		passed := breach == nil && status == api.StatusCompleted
@@ -182,6 +290,28 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 		passed := breach == nil
 		summary.ThresholdsPassed = &passed
 		summary.Breach = breach
+	}
+
+	if hasSteps {
+		stepMu.Lock()
+		remStep := activeStep
+		remRPS := activeStepRPS
+		stepMu.Unlock()
+		if remStep > 0 {
+			finalStepStatus := "passed"
+			if status == api.StatusStopped {
+				finalStepStatus = "stopped"
+			} else if summary.Breach != nil {
+				finalStepStatus = "breached"
+			}
+			tailStep := collector.DrainStep(finishedAt, remStep, remRPS, finalStepStatus)
+			stepMu.Lock()
+			stepResults = append(stepResults, tailStep)
+			stepMu.Unlock()
+		}
+		stepMu.Lock()
+		summary.Steps = append([]api.StepResult(nil), stepResults...)
+		stepMu.Unlock()
 	}
 
 	return summary, nil

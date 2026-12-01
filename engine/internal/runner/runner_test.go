@@ -365,3 +365,131 @@ func TestRunnerThresholdsAndTailSnapshotOnShortRun(t *testing.T) {
 		t.Fatalf("Breach = %+v, want error_rate_pct", summary.Breach)
 	}
 }
+
+func TestRunnerSafetyAbortStopsFailingDeployedRun(t *testing.T) {
+	ln := newPipeListener()
+	defer func() { _ = ln.Close() }()
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	pat, err := pattern.NewConstant(60, 10*time.Second)
+	if err != nil {
+		t.Fatalf("NewConstant() error = %v", err)
+	}
+
+	cfg := api.RunConfig{
+		Target:              api.TargetConfig{URL: "http://pipe.local", Method: http.MethodGet, TimeoutMS: 1000},
+		MaxConcurrency:      20,
+		AbortOnErrorRatePct: 20,
+	}
+
+	start := time.Now()
+	summary, err := Run(context.Background(), cfg, pat, Options{
+		RunID:       "run-safety-abort",
+		DialContext: ln.DialContext,
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if time.Since(start) >= 4*time.Second {
+		t.Fatalf("expected early safety abort well before 10s, took %s", time.Since(start))
+	}
+	if summary.Status != api.StatusStopped {
+		t.Fatalf("Status = %q, want stopped", summary.Status)
+	}
+	if summary.Breach == nil || summary.Breach.Reason != "safety_abort_error_rate" {
+		t.Fatalf("Breach = %+v, want safety_abort_error_rate", summary.Breach)
+	}
+	if summary.ThresholdsPassed == nil || *summary.ThresholdsPassed {
+		t.Fatalf("ThresholdsPassed = %v, want false", summary.ThresholdsPassed)
+	}
+}
+
+func TestRunnerStepBreakdownAndPeakRPS(t *testing.T) {
+	ln := newPipeListener()
+	defer func() { _ = ln.Close() }()
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	pat, err := pattern.NewStep(50, 50, 150*time.Millisecond, 450*time.Millisecond)
+	if err != nil {
+		t.Fatalf("NewStep() error = %v", err)
+	}
+
+	cfg := api.RunConfig{
+		Target:         api.TargetConfig{URL: "http://pipe.local", Method: http.MethodGet, TimeoutMS: 1000},
+		MaxConcurrency: 20,
+	}
+
+	summary, err := Run(context.Background(), cfg, pat, Options{
+		RunID:            "run-step-summary",
+		SnapshotInterval: 100 * time.Millisecond,
+		DialContext:      ln.DialContext,
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if summary.PeakRPS <= 0 {
+		t.Fatalf("PeakRPS = %v, want > 0", summary.PeakRPS)
+	}
+	if len(summary.Steps) < 2 {
+		t.Fatalf("len(Steps) = %d, want >= 2 (%+v)", len(summary.Steps), summary.Steps)
+	}
+}
+
+func TestRunnerBreakpointStopsWhenTargetCrashes(t *testing.T) {
+	ln := newPipeListener()
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+
+	// Simulate server process crash after 250ms by closing both server and listener.
+	time.AfterFunc(250*time.Millisecond, func() {
+		_ = srv.Close()
+		_ = ln.Close()
+	})
+
+	pat, err := pattern.NewBreakpoint(50, 50, 200*time.Millisecond, 1000, 10*time.Second)
+	if err != nil {
+		t.Fatalf("NewBreakpoint() error = %v", err)
+	}
+
+	cfg := api.RunConfig{
+		Target:         api.TargetConfig{URL: "http://pipe.local", Method: http.MethodGet, TimeoutMS: 500},
+		MaxConcurrency: 20,
+		Thresholds:     &api.ThresholdsConfig{P95MS: 0, ErrorRatePct: 25},
+	}
+
+	start := time.Now()
+	summary, err := Run(context.Background(), cfg, pat, Options{
+		RunID:       "run-crash-bp",
+		DialContext: ln.DialContext,
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if time.Since(start) >= 3*time.Second {
+		t.Fatalf("expected fast detection after crash, took %s", time.Since(start))
+	}
+	if summary.Breach == nil || (summary.Breach.Reason != "target_unreachable" && summary.Breach.Reason != "error_rate_pct") {
+		t.Fatalf("Breach = %+v, want target_unreachable or error_rate_pct", summary.Breach)
+	}
+	if len(summary.Steps) == 0 {
+		t.Fatalf("expected recorded steps before crash")
+	}
+}

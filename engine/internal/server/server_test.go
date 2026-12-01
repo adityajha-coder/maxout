@@ -456,3 +456,36 @@ func TestPersistedRunsAcrossRestart(t *testing.T) {
 		t.Fatalf("DELETE persisted run status = %d, want 204", delRec.Code)
 	}
 }
+
+func TestProbeEndpoint(t *testing.T) {
+	ln := newTestTarget(t, 0)
+	mgr := runner.NewManager(runner.ManagerOptions{
+		DialContext: ln.DialContext,
+	})
+	defer func() { _ = mgr.Shutdown(context.Background()) }()
+
+	h := New(mgr, Options{Token: "tok"}).Handler()
+
+	rec := doReq(h, http.MethodPost, "/probe", "tok", api.TargetConfig{
+		URL:    "http://pipe.local/health",
+		Method: http.MethodGet,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /probe status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var res api.ProbeResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode probe: %v", err)
+	}
+	if !res.OK || res.Status != http.StatusOK {
+		t.Fatalf("unexpected probe result: %+v", res)
+	}
+
+	badRec := doReq(h, http.MethodPost, "/probe", "tok", api.TargetConfig{
+		URL:    "ftp://pipe.local/health",
+		Method: http.MethodGet,
+	})
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid probe target status = %d, want 400", badRec.Code)
+	}
+}

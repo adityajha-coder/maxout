@@ -101,3 +101,27 @@ func TestEvalInterval(t *testing.T) {
 		t.Fatalf("EvalInterval(40ms) = %s, want 50ms", got)
 	}
 }
+
+func TestEvaluatorImmediateStopOnTargetUnreachable(t *testing.T) {
+	ev := NewEvaluator(Config{
+		Thresholds: api.ThresholdsConfig{P95MS: 500, ErrorRatePct: 25},
+	})
+
+	ev.Evaluate(1, 100, metrics.WindowStats{Total: 50, P95MS: 10})
+	stopped := ev.Evaluate(2, 200, metrics.WindowStats{
+		Total:            10,
+		Errors:           10,
+		ConnectionErrors: 10,
+		ErrorRatePct:     100,
+	})
+	if !stopped {
+		t.Fatal("expected immediate stop when all connections fail (target unreachable)")
+	}
+	maxRPS, breach := ev.Result(false)
+	if maxRPS != 100 {
+		t.Fatalf("maxRPS = %v, want 100", maxRPS)
+	}
+	if breach == nil || breach.Reason != "target_unreachable" {
+		t.Fatalf("Breach = %+v, want target_unreachable", breach)
+	}
+}

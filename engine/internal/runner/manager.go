@@ -14,6 +14,7 @@ import (
 	"github.com/maxout/engine/internal/config"
 	"github.com/maxout/engine/internal/metrics"
 	"github.com/maxout/engine/internal/pattern"
+	"github.com/maxout/engine/internal/worker"
 	"github.com/maxout/engine/pkg/api"
 )
 
@@ -87,6 +88,19 @@ func NewManager(opts ManagerOptions) *Manager {
 		baseCtx: baseCtx,
 		cancel:  cancel,
 	}
+}
+
+// Probe validates target and sends a single pre-flight HTTP request to inspect connectivity.
+func (m *Manager) Probe(ctx context.Context, target api.TargetConfig) (api.ProbeResult, error) {
+	if err := config.ValidateTarget(&target); err != nil {
+		return api.ProbeResult{}, err
+	}
+	client := worker.NewClient(target, 1)
+	if m.opts.DialContext != nil {
+		client.SetDialContext(m.opts.DialContext)
+	}
+	defer client.Close()
+	return client.Probe(ctx), nil
 }
 
 // Start validates cfg, enforces single-active-run, and launches the run asynchronously.

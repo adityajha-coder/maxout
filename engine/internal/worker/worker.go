@@ -7,11 +7,17 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"math"
+	"math/rand/v2"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/maxout/engine/pkg/api"
 )
@@ -38,11 +44,15 @@ type Result struct {
 
 // Client sends HTTP requests using a single connection-reusing transport.
 type Client struct {
-	target     api.TargetConfig
-	body       []byte
-	timeout    time.Duration
-	transport  *http.Transport
-	httpClient *http.Client
+	target          api.TargetConfig
+	body            []byte
+	timeout         time.Duration
+	transport       *http.Transport
+	httpClient      *http.Client
+	urlTemplated    bool
+	bodyTemplated   bool
+	headerTemplated bool
+	seq             atomic.Uint64
 }
 
 // NewClient creates a worker Client tuned for the configured concurrency cap.
@@ -56,6 +66,7 @@ func NewClient(target api.TargetConfig, maxConcurrency int) *Client {
 	transport := &http.Transport{
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     http2Enabled,
+		DisableKeepAlives:     target.DisableKeepAlives,
 		MaxIdleConns:          idlePool,
 		MaxIdleConnsPerHost:   idlePool,
 		MaxConnsPerHost:       maxConcurrency,
@@ -77,13 +88,24 @@ func NewClient(target api.TargetConfig, maxConcurrency int) *Client {
 		}
 	}
 
+	headerTemplated := false
+	for _, v := range target.Headers {
+		if strings.Contains(v, "{{") {
+			headerTemplated = true
+			break
+		}
+	}
+
 	timeout := time.Duration(target.TimeoutMS) * time.Millisecond
 	return &Client{
-		target:     target,
-		body:       []byte(target.Body),
-		timeout:    timeout,
-		transport:  transport,
-		httpClient: httpClient,
+		target:          target,
+		body:            []byte(target.Body),
+		timeout:         timeout,
+		transport:       transport,
+		httpClient:      httpClient,
+		urlTemplated:    strings.Contains(target.URL, "{{"),
+		bodyTemplated:   strings.Contains(target.Body, "{{"),
+		headerTemplated: headerTemplated,
 	}
 }
 
@@ -99,20 +121,7 @@ func (c *Client) SetDialContext(dial func(ctx context.Context, network, addr str
 
 // Execute performs one HTTP request, drains and closes the body, and returns its Result.
 func (c *Client) Execute(ctx context.Context, intended time.Time) Result {
-	reqCtx := ctx
-	var cancel context.CancelFunc
-	if c.timeout > 0 {
-		reqCtx, cancel = context.WithTimeout(ctx, c.timeout)
-		defer cancel()
-	}
-
-	var bodyReader io.Reader
-	if len(c.body) > 0 {
-		bodyReader = bytes.NewReader(c.body)
-	}
-
-	start := time.Now()
-	req, err := http.NewRequestWithContext(reqCtx, c.target.Method, c.target.URL, bodyReader)
+	req, start, err := c.buildRequest(ctx)
 	if err != nil {
 		return Result{
 			Intended: intended,
@@ -122,15 +131,12 @@ func (c *Client) Execute(ctx context.Context, intended time.Time) Result {
 		}
 	}
 
-	for k, v := range c.target.Headers {
-		if strings.EqualFold(k, "Host") {
-			req.Host = v
-			continue
-		}
-		req.Header.Set(k, v)
-	}
-	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", "MaxOut/0.1")
+	reqCtx := req.Context()
+	if c.timeout > 0 {
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithTimeout(reqCtx, c.timeout)
+		defer cancel()
+		req = req.WithContext(reqCtx)
 	}
 
 	resp, err := c.httpClient.Do(req)
@@ -161,6 +167,155 @@ func (c *Client) Execute(ctx context.Context, intended time.Time) Result {
 		Status:   resp.StatusCode,
 		ErrKind:  ErrNone,
 	}
+}
+
+// Probe performs a single pre-flight request and returns status, latency, protocol, and error details.
+func (c *Client) Probe(ctx context.Context) api.ProbeResult {
+	req, start, err := c.buildRequest(ctx)
+	if err != nil {
+		return api.ProbeResult{
+			OK:        false,
+			LatencyMS: round2MS(time.Since(start)),
+			ErrKind:   string(ErrOther),
+			Error:     err.Error(),
+		}
+	}
+
+	if c.timeout > 0 {
+		var cancel context.CancelFunc
+		reqCtx, cancel := context.WithTimeout(req.Context(), c.timeout)
+		defer cancel()
+		req = req.WithContext(reqCtx)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return api.ProbeResult{
+			OK:        false,
+			LatencyMS: round2MS(time.Since(start)),
+			ErrKind:   string(classifyError(err)),
+			Error:     err.Error(),
+		}
+	}
+
+	_, copyErr := io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if copyErr != nil {
+		return api.ProbeResult{
+			OK:        false,
+			Status:    resp.StatusCode,
+			LatencyMS: round2MS(time.Since(start)),
+			Protocol:  resp.Proto,
+			ErrKind:   string(classifyError(copyErr)),
+			Error:     copyErr.Error(),
+		}
+	}
+
+	return api.ProbeResult{
+		OK:        resp.StatusCode < 400,
+		Status:    resp.StatusCode,
+		LatencyMS: round2MS(time.Since(start)),
+		Protocol:  resp.Proto,
+	}
+}
+
+func (c *Client) buildRequest(ctx context.Context) (*http.Request, time.Time, error) {
+	seq := c.seq.Add(1)
+	now := time.Now()
+
+	targetURL := c.target.URL
+	if c.urlTemplated {
+		targetURL = expandTemplate(targetURL, seq, now)
+	}
+
+	var bodyReader io.Reader
+	if c.bodyTemplated {
+		expanded := expandTemplate(c.target.Body, seq, now)
+		if len(expanded) > 0 {
+			bodyReader = strings.NewReader(expanded)
+		}
+	} else if len(c.body) > 0 {
+		bodyReader = bytes.NewReader(c.body)
+	}
+
+	start := time.Now()
+	req, err := http.NewRequestWithContext(ctx, c.target.Method, targetURL, bodyReader)
+	if err != nil {
+		return nil, start, err
+	}
+
+	for k, v := range c.target.Headers {
+		if c.headerTemplated && strings.Contains(v, "{{") {
+			v = expandTemplate(v, seq, now)
+		}
+		if strings.EqualFold(k, "Host") {
+			req.Host = v
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", "MaxOut/0.1")
+	}
+
+	return req, start, nil
+}
+
+func expandTemplate(input string, seq uint64, now time.Time) string {
+	var b strings.Builder
+	b.Grow(len(input))
+
+	for i := 0; i < len(input); {
+		rel := strings.Index(input[i:], "{{")
+		if rel < 0 {
+			b.WriteString(input[i:])
+			break
+		}
+		b.WriteString(input[i : i+rel])
+		start := i + rel + 2
+		endRel := strings.Index(input[start:], "}}")
+		if endRel < 0 {
+			b.WriteString(input[i+rel:])
+			break
+		}
+		token := strings.TrimSpace(input[start : start+endRel])
+		if val, ok := evalTemplateToken(token, seq, now); ok {
+			b.WriteString(val)
+		} else {
+			b.WriteString(input[i+rel : start+endRel+2])
+		}
+		i = start + endRel + 2
+	}
+	return b.String()
+}
+
+func evalTemplateToken(token string, seq uint64, now time.Time) (string, bool) {
+	switch token {
+	case "uuid":
+		return uuid.NewString(), true
+	case "seq":
+		return strconv.FormatUint(seq, 10), true
+	case "timestamp":
+		return strconv.FormatInt(now.UnixMilli(), 10), true
+	}
+	if strings.HasPrefix(token, "rand:") {
+		parts := strings.Split(strings.TrimPrefix(token, "rand:"), ":")
+		if len(parts) == 2 {
+			minVal, err1 := strconv.ParseInt(strings.TrimSpace(parts[0]), 10, 64)
+			maxVal, err2 := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
+			if err1 == nil && err2 == nil && maxVal >= minVal {
+				span := maxVal - minVal + 1
+				if span > 0 {
+					return strconv.FormatInt(minVal+rand.Int64N(span), 10), true //nolint:gosec // Non-cryptographic load test payload randomness.
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+func round2MS(d time.Duration) float64 {
+	return math.Round(float64(d.Microseconds())/10.0) / 100.0
 }
 
 func classifyError(err error) ErrKind {

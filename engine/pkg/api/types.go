@@ -18,14 +18,15 @@ const (
 
 // TargetConfig describes the HTTP endpoint under test.
 type TargetConfig struct {
-	URL             string            `json:"url"`
-	Method          string            `json:"method"`
-	Headers         map[string]string `json:"headers,omitempty"`
-	Body            string            `json:"body,omitempty"`
-	TimeoutMS       int               `json:"timeout_ms"`
-	FollowRedirects *bool             `json:"follow_redirects,omitempty"`
-	InsecureTLS     bool              `json:"insecure_tls,omitempty"`
-	HTTP2           *bool             `json:"http2,omitempty"`
+	URL               string            `json:"url"`
+	Method            string            `json:"method"`
+	Headers           map[string]string `json:"headers,omitempty"`
+	Body              string            `json:"body,omitempty"`
+	TimeoutMS         int               `json:"timeout_ms"`
+	FollowRedirects   *bool             `json:"follow_redirects,omitempty"`
+	InsecureTLS       bool              `json:"insecure_tls,omitempty"`
+	HTTP2             *bool             `json:"http2,omitempty"`
+	DisableKeepAlives bool              `json:"disable_keepalives,omitempty"`
 }
 
 // PatternConfig selects a load pattern and its raw JSON parameters.
@@ -76,12 +77,24 @@ type ThresholdsConfig struct {
 
 // RunConfig is the payload accepted by POST /runs.
 type RunConfig struct {
-	Name           string            `json:"name"`
-	Target         TargetConfig      `json:"target"`
-	Pattern        PatternConfig     `json:"pattern"`
-	DurationS      float64           `json:"duration_s"`
-	MaxConcurrency int               `json:"max_concurrency"`
-	Thresholds     *ThresholdsConfig `json:"thresholds,omitempty"`
+	Name                string            `json:"name"`
+	Target              TargetConfig      `json:"target"`
+	Pattern             PatternConfig     `json:"pattern"`
+	DurationS           float64           `json:"duration_s"`
+	WarmupS             float64           `json:"warmup_s,omitempty"`
+	MaxConcurrency      int               `json:"max_concurrency"`
+	Thresholds          *ThresholdsConfig `json:"thresholds,omitempty"`
+	AbortOnErrorRatePct float64           `json:"abort_on_error_rate_pct,omitempty"`
+}
+
+// ProbeResult is returned by POST /probe after checking target connectivity with one request.
+type ProbeResult struct {
+	OK        bool    `json:"ok"`
+	Status    int     `json:"status,omitempty"`
+	LatencyMS float64 `json:"latency_ms"`
+	Protocol  string  `json:"protocol,omitempty"`
+	ErrKind   string  `json:"err_kind,omitempty"`
+	Error     string  `json:"error,omitempty"`
 }
 
 // LatencyStats summarizes request latencies in milliseconds.
@@ -131,6 +144,19 @@ type Breach struct {
 	Value  float64 `json:"value"`
 }
 
+// StepResult summarizes observed performance for one discrete load step.
+type StepResult struct {
+	Step         int     `json:"step"`
+	TargetRPS    float64 `json:"target_rps"`
+	ActualRPS    float64 `json:"actual_rps"`
+	Total        int64   `json:"total"`
+	Errors       int64   `json:"errors"`
+	Dropped      int64   `json:"dropped"`
+	P95MS        float64 `json:"p95_ms"`
+	ErrorRatePct float64 `json:"error_rate_pct"`
+	Status       string  `json:"status"`
+}
+
 // Summary is the final report produced when a run finishes.
 type Summary struct {
 	RunID             string        `json:"run_id"`
@@ -141,12 +167,14 @@ type Summary struct {
 	Errors            int64         `json:"errors"`
 	Dropped           int64         `json:"dropped"`
 	AvgRPS            float64       `json:"avg_rps"`
+	PeakRPS           float64       `json:"peak_rps,omitempty"`
 	LatencyMS         LatencyStats  `json:"latency_ms"`
 	StatusCodes       map[int]int64 `json:"status_codes"`
 	ErrorKinds        ErrorKinds    `json:"error_kinds"`
 	ThresholdsPassed  *bool         `json:"thresholds_passed,omitempty"`
 	MaxSustainableRPS *float64      `json:"max_sustainable_rps,omitempty"`
 	Breach            *Breach       `json:"breach,omitempty"`
+	Steps             []StepResult  `json:"steps,omitempty"`
 	Series            []Snapshot    `json:"series"`
 }
 

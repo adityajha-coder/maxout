@@ -116,6 +116,17 @@ func (e *Evaluator) Evaluate(step int, rps float64, win metrics.WindowStats) boo
 	}
 	e.currentStepSampled = true
 
+	// Total connection refusal across a window means the target crashed or stopped listening.
+	if win.Total >= 5 && win.ConnectionErrors == win.Total {
+		e.currentStepBreached = true
+		e.breach = &api.Breach{
+			Reason: "target_unreachable",
+			AtRPS:  rps,
+			Value:  100,
+		}
+		return true
+	}
+
 	reason, value, breached := e.checkBreachLocked(win)
 	if !breached {
 		e.consecutiveBreaches = 0
