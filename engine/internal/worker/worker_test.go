@@ -251,3 +251,37 @@ func TestClientTemplatesAndProbe(t *testing.T) {
 		t.Fatalf("rand value = %q, want 10..20", nStr)
 	}
 }
+
+func TestClientCancelClassifiesAsCanceled(t *testing.T) {
+	ln := newPipeListener()
+	defer func() { _ = ln.Close() }()
+
+	started := make(chan struct{})
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			close(started)
+			<-r.Context().Done()
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	client := NewClient(api.TargetConfig{
+		URL:       "http://pipe.local/slow",
+		Method:    http.MethodGet,
+		TimeoutMS: 2000,
+	}, 2)
+	client.SetDialContext(ln.DialContext)
+	defer client.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-started
+		cancel()
+	}()
+
+	res := client.Execute(ctx, time.Now())
+	if res.ErrKind != ErrCanceled {
+		t.Fatalf("ErrKind = %q, want %q", res.ErrKind, ErrCanceled)
+	}
+}

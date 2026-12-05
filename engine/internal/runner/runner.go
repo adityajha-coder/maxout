@@ -52,7 +52,10 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 	}
 	defer client.Close()
 
-	runCtx, runCancel := context.WithCancel(ctx)
+	loopCtx, stopLoop := context.WithCancel(ctx)
+	defer stopLoop()
+
+	runCtx, runCancel := context.WithCancel(context.Background())
 	defer runCancel()
 
 	startedAt := time.Now()
@@ -157,7 +160,8 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 								activeStep = 0
 								stepMu.Unlock()
 								bpTriggered.Store(true)
-								runCancel()
+								stopLoop()
+								stopAux()
 								return
 							}
 						}
@@ -215,7 +219,8 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 						}
 						safetyMu.Unlock()
 						safetyTriggered.Store(true)
-						runCancel()
+						stopLoop()
+						stopAux()
 						return
 					}
 					if win.Total >= 10 && win.ErrorRatePct > cfg.AbortOnErrorRatePct {
@@ -229,7 +234,8 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 							}
 							safetyMu.Unlock()
 							safetyTriggered.Store(true)
-							runCancel()
+							stopLoop()
+							stopAux()
 							return
 						}
 					} else {
@@ -240,13 +246,30 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 		}()
 	}
 
-	stoppedByCancel := runOpenLoop(runCtx, startedAt, pat, cfg.MaxConcurrency, client, collector, tokens, &activeWorkers, &idleWorkers, &inFlight, &wg, opts.OnStep)
+	// Stop monitors before cancelling in-flight HTTP requests so teardown errors never trigger false breaches or snapshots.
+	stopOnExternalCancel := context.AfterFunc(ctx, func() {
+		stopLoop()
+		stopAux()
+		auxWG.Wait()
+		runCancel()
+	})
+	defer stopOnExternalCancel()
 
-	close(tokens)
-	wg.Wait()
+	stoppedByCancel := runOpenLoop(loopCtx, runCtx, startedAt, pat, cfg.MaxConcurrency, client, collector, tokens, &activeWorkers, &idleWorkers, &inFlight, &wg, opts.OnStep)
 
-	stopAux()
-	auxWG.Wait()
+	if stoppedByCancel {
+		stopAux()
+		auxWG.Wait()
+		runCancel()
+		close(tokens)
+		wg.Wait()
+	} else {
+		close(tokens)
+		wg.Wait()
+		stopAux()
+		auxWG.Wait()
+	}
+	stopOnExternalCancel()
 
 	finishedAt := time.Now()
 	status := api.StatusCompleted
@@ -285,7 +308,7 @@ func Run(ctx context.Context, cfg api.RunConfig, pat pattern.Pattern, opts Optio
 		summary.ThresholdsPassed = &passed
 		summary.MaxSustainableRPS = &maxRPS
 		summary.Breach = breach
-	} else if cfg.Thresholds != nil {
+	} else if status == api.StatusCompleted && cfg.Thresholds != nil {
 		breach := evaluateFinalThresholds(summary, *cfg.Thresholds)
 		passed := breach == nil
 		summary.ThresholdsPassed = &passed
@@ -341,6 +364,7 @@ func evaluateFinalThresholds(summary api.Summary, thresholds api.ThresholdsConfi
 
 func runOpenLoop(
 	ctx context.Context,
+	workerCtx context.Context,
 	startedAt time.Time,
 	pat pattern.Pattern,
 	maxConcurrency int,
@@ -434,7 +458,7 @@ func runOpenLoop(
 			} else {
 				spawned++
 				wg.Add(1)
-				go workerLoop(ctx, client, collector, tokens, activeWorkers, idleWorkers, inFlight, wg, now)
+				go workerLoop(workerCtx, client, collector, tokens, activeWorkers, idleWorkers, inFlight, wg, now)
 			}
 		}
 
@@ -481,7 +505,9 @@ func workerLoop(
 		activeWorkers.Add(1)
 		res := client.Execute(ctx, intended)
 		activeWorkers.Add(-1)
-		collector.Record(res)
+		if res.ErrKind != worker.ErrCanceled && ctx.Err() == nil {
+			collector.Record(res)
+		}
 		inFlight.Add(-1)
 	}
 

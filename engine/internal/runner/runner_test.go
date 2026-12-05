@@ -164,8 +164,62 @@ func TestRunnerStopOnContextCancel(t *testing.T) {
 	if summary.Status != api.StatusStopped {
 		t.Fatalf("Status = %q, want %q", summary.Status, api.StatusStopped)
 	}
+	if summary.Errors != 0 || summary.ErrorKinds != (api.ErrorKinds{}) {
+		t.Fatalf("canceled requests recorded as errors: Errors=%d ErrorKinds=%+v", summary.Errors, summary.ErrorKinds)
+	}
+	if summary.Breach != nil {
+		t.Fatalf("unexpected Breach on stopped run: %+v", summary.Breach)
+	}
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("stop took %s, want < 1s", elapsed)
+	}
+}
+
+func TestRunnerStopDoesNotTriggerFalseBreach(t *testing.T) {
+	ln := newPipeListener()
+	defer func() { _ = ln.Close() }()
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(120 * time.Millisecond):
+				w.WriteHeader(http.StatusOK)
+			case <-r.Context().Done():
+			}
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	pat, err := pattern.NewBreakpoint(40, 40, 200*time.Millisecond, 400, 10*time.Second)
+	if err != nil {
+		t.Fatalf("NewBreakpoint() error = %v", err)
+	}
+
+	cfg := api.RunConfig{
+		Target:         api.TargetConfig{URL: "http://pipe.local", Method: http.MethodGet, TimeoutMS: 2000},
+		MaxConcurrency: 20,
+		Thresholds:     &api.ThresholdsConfig{P95MS: 500, ErrorRatePct: 1},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(180*time.Millisecond, cancel)
+
+	summary, err := Run(ctx, cfg, pat, Options{
+		RunID:       "run-bp-stop",
+		DialContext: ln.DialContext,
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if summary.Status != api.StatusStopped {
+		t.Fatalf("Status = %q, want %q", summary.Status, api.StatusStopped)
+	}
+	if summary.Breach != nil {
+		t.Fatalf("Breach = %+v, want nil on user stop", summary.Breach)
+	}
+	if summary.Errors != 0 || summary.ErrorKinds != (api.ErrorKinds{}) {
+		t.Fatalf("expected 0 errors on stopped breakpoint run, got Errors=%d ErrorKinds=%+v", summary.Errors, summary.ErrorKinds)
 	}
 }
 

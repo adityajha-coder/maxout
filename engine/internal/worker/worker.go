@@ -30,6 +30,7 @@ const (
 	ErrTimeout    ErrKind = "timeout"
 	ErrConnection ErrKind = "connection"
 	ErrDNS        ErrKind = "dns"
+	ErrCanceled   ErrKind = "canceled"
 	ErrOther      ErrKind = "other"
 )
 
@@ -145,7 +146,7 @@ func (c *Client) Execute(ctx context.Context, intended time.Time) Result {
 			Intended: intended,
 			Start:    start,
 			End:      time.Now(),
-			ErrKind:  classifyError(err),
+			ErrKind:  classifyRequestError(ctx, err),
 		}
 	}
 
@@ -156,7 +157,7 @@ func (c *Client) Execute(ctx context.Context, intended time.Time) Result {
 			Intended: intended,
 			Start:    start,
 			End:      time.Now(),
-			ErrKind:  classifyError(copyErr),
+			ErrKind:  classifyRequestError(ctx, copyErr),
 		}
 	}
 
@@ -193,7 +194,7 @@ func (c *Client) Probe(ctx context.Context) api.ProbeResult {
 		return api.ProbeResult{
 			OK:        false,
 			LatencyMS: round2MS(time.Since(start)),
-			ErrKind:   string(classifyError(err)),
+			ErrKind:   string(classifyRequestError(ctx, err)),
 			Error:     err.Error(),
 		}
 	}
@@ -206,7 +207,7 @@ func (c *Client) Probe(ctx context.Context) api.ProbeResult {
 			Status:    resp.StatusCode,
 			LatencyMS: round2MS(time.Since(start)),
 			Protocol:  resp.Proto,
-			ErrKind:   string(classifyError(copyErr)),
+			ErrKind:   string(classifyRequestError(ctx, copyErr)),
 			Error:     copyErr.Error(),
 		}
 	}
@@ -318,7 +319,17 @@ func round2MS(d time.Duration) float64 {
 	return math.Round(float64(d.Microseconds())/10.0) / 100.0
 }
 
+func classifyRequestError(ctx context.Context, err error) ErrKind {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return ErrCanceled
+	}
+	return classifyError(err)
+}
+
 func classifyError(err error) ErrKind {
+	if errors.Is(err, context.Canceled) {
+		return ErrCanceled
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return ErrTimeout
 	}
