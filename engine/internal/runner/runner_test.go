@@ -493,3 +493,87 @@ func TestRunnerBreakpointStopsWhenTargetCrashes(t *testing.T) {
 		t.Fatalf("expected recorded steps before crash")
 	}
 }
+
+func TestRunnerLowRateRampAccuracy(t *testing.T) {
+	ln := newPipeListener()
+	defer func() { _ = ln.Close() }()
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	// Rising low-rate ramp: 10 -> 20 req/s over 1s expects ~15 requests (buggy pull-forward sent ~51).
+	patUp, err := pattern.NewRamp(10, 20, time.Second)
+	if err != nil {
+		t.Fatalf("NewRamp() error = %v", err)
+	}
+	cfg := api.RunConfig{
+		Target:         api.TargetConfig{URL: "http://pipe.local", Method: http.MethodGet, TimeoutMS: 2000},
+		MaxConcurrency: 20,
+	}
+
+	upSummary, err := Run(context.Background(), cfg, patUp, Options{
+		RunID:       "run-ramp-up",
+		DialContext: ln.DialContext,
+	})
+	if err != nil {
+		t.Fatalf("Run(ramp up) error = %v", err)
+	}
+	if upSummary.Total < 11 || upSummary.Total > 21 {
+		t.Fatalf("rising ramp Total = %d, want ~15 (between 11 and 21)", upSummary.Total)
+	}
+
+	// Falling low-rate ramp: 20 -> 10 req/s over 1s expects ~15 requests.
+	patDown, err := pattern.NewRamp(20, 10, time.Second)
+	if err != nil {
+		t.Fatalf("NewRamp(down) error = %v", err)
+	}
+	downSummary, err := Run(context.Background(), cfg, patDown, Options{
+		RunID:       "run-ramp-down",
+		DialContext: ln.DialContext,
+	})
+	if err != nil {
+		t.Fatalf("Run(ramp down) error = %v", err)
+	}
+	if downSummary.Total < 11 || downSummary.Total > 21 {
+		t.Fatalf("falling ramp Total = %d, want ~15 (between 11 and 21)", downSummary.Total)
+	}
+}
+
+func TestRunnerSpikeTransitionAccuracy(t *testing.T) {
+	ln := newPipeListener()
+	defer func() { _ = ln.Close() }()
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	// 10 req/s for 0.5s + 200 req/s for 0.2s = ~45 expected requests.
+	pat, err := pattern.NewSpike(10, 200, 250*time.Millisecond, 200*time.Millisecond, 700*time.Millisecond)
+	if err != nil {
+		t.Fatalf("NewSpike() error = %v", err)
+	}
+	cfg := api.RunConfig{
+		Target:         api.TargetConfig{URL: "http://pipe.local", Method: http.MethodGet, TimeoutMS: 2000},
+		MaxConcurrency: 50,
+	}
+
+	summary, err := Run(context.Background(), cfg, pat, Options{
+		RunID:       "run-spike",
+		DialContext: ln.DialContext,
+	})
+	if err != nil {
+		t.Fatalf("Run(spike) error = %v", err)
+	}
+	if summary.Total < 30 || summary.Total > 65 {
+		t.Fatalf("spike Total = %d, want ~45 (between 30 and 65)", summary.Total)
+	}
+}

@@ -356,8 +356,12 @@ func runOpenLoop(
 	planned := pat.Duration()
 	stepProvider, hasSteps := pat.(pattern.StepProvider)
 	lastStep := 0
-	nextSend := startedAt
-	lastRate := 0.0
+	lastTick := startedAt
+	prevElapsed := time.Duration(0)
+	budget := 0.0
+	if pat.RateAt(0) > 0 {
+		budget = 1.0
+	}
 	spawned := 0
 
 	timer := time.NewTimer(0)
@@ -375,42 +379,54 @@ func runOpenLoop(
 		}
 
 		now := time.Now()
-		// If OS sleep/GC stalls far past nextSend, cap backlog catch-up to avoid artificial bursts.
-		if now.Sub(nextSend) > maxCatchUpLag {
-			nextSend = now.Add(-maxCatchUpLag)
-		}
-		// If a variable pattern (e.g. spike) jumped up while sleeping, pull nextSend forward.
-		if currentRate := pat.RateAt(now.Sub(startedAt)); currentRate > lastRate && nextSend.After(now) {
-			nextSend = now
+		elapsed := now.Sub(startedAt)
+		if planned > 0 && elapsed >= planned {
+			return false
 		}
 
-		for !nextSend.After(now) {
-			elapsed := nextSend.Sub(startedAt)
-			if planned > 0 && elapsed >= planned {
-				return false
-			}
+		dt := now.Sub(lastTick)
+		// Cap elapsed delta across OS/GC stalls to avoid dumping artificial catch-up bursts.
+		if dt > maxCatchUpLag {
+			dt = maxCatchUpLag
+		}
+		lastTick = now
 
-			rate := pat.RateAt(elapsed)
-			if rate <= 0 {
-				return false
-			}
-			lastRate = rate
+		rate := pat.RateAt(elapsed)
+		if rate <= 0 {
+			return false
+		}
 
-			if hasSteps {
-				if step, stepRPS, ok := stepProvider.StepAt(elapsed); ok && step != lastStep {
-					lastStep = step
-					if onStep != nil {
-						onStep(api.StepEvent{Step: step, TargetRPS: stepRPS})
-					}
+		if dt > 0 {
+			prevRate := pat.RateAt(prevElapsed)
+			if prevRate <= 0 {
+				prevRate = rate
+			}
+			avgRate := 0.5 * (prevRate + rate)
+			budget += avgRate * dt.Seconds()
+		}
+		prevElapsed = elapsed
+
+		if hasSteps {
+			if step, stepRPS, ok := stepProvider.StepAt(elapsed); ok && step != lastStep {
+				lastStep = step
+				if onStep != nil {
+					onStep(api.StepEvent{Step: step, TargetRPS: stepRPS})
 				}
 			}
+		}
+
+		for budget >= 1.0 {
+			if ctx.Err() != nil {
+				return true
+			}
+			budget -= 1.0
 
 			if inFlight.Add(1) > int64(maxConcurrency) {
 				inFlight.Add(-1)
 				collector.RecordDropped()
 			} else if idleWorkers.Load() > 0 || spawned >= maxConcurrency {
 				select {
-				case tokens <- nextSend:
+				case tokens <- now:
 				case <-ctx.Done():
 					inFlight.Add(-1)
 					return true
@@ -418,17 +434,14 @@ func runOpenLoop(
 			} else {
 				spawned++
 				wg.Add(1)
-				go workerLoop(ctx, client, collector, tokens, activeWorkers, idleWorkers, inFlight, wg, nextSend)
+				go workerLoop(ctx, client, collector, tokens, activeWorkers, idleWorkers, inFlight, wg, now)
 			}
-
-			step := time.Duration(float64(time.Second) / rate)
-			if step < time.Microsecond {
-				step = time.Microsecond
-			}
-			nextSend = nextSend.Add(step)
 		}
 
-		wait := nextSend.Sub(now)
+		wait := time.Duration(((1.0 - budget) / rate) * float64(time.Second))
+		if wait < 0 {
+			wait = 0
+		}
 		if planned > 0 {
 			remaining := startedAt.Add(planned).Sub(now)
 			if remaining <= 0 {
