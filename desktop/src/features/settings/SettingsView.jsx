@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils';
 import { useSettingsStore } from '@/store/settings-store';
 import { useWorkbenchStore } from '@/store/workbench-store';
 
-const APP_VERSION = '0.1.0';
+const APP_VERSION = '0.1.5';
 
 const SECTIONS = [
   { id: 'general', label: 'General' },

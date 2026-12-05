@@ -10,17 +10,19 @@ ARCH="$(uname -m)"
 echo "Fetching latest MaxOut release metadata..."
 JSON="$(curl -fsSL -H "User-Agent: maxout-installer" "$API_URL")" || {
   echo "No published release found yet at https://github.com/${REPO}/releases." >&2
-  echo "Push a release tag (e.g. v0.1.0) or run the Release workflow first." >&2
+  echo "Push a release tag (e.g. v0.1.5) to publish a release." >&2
   exit 1
 }
 
 extract_url() {
   local pattern="$1"
-  printf '%s\n' "$JSON" \
-    | grep -Eo '"browser_download_url":[[:space:]]*"[^"]+"' \
-    | sed -E 's/.*"browser_download_url":[[:space:]]*"([^"]+)"/\1/' \
-    | grep -E "$pattern" \
-    | head -n 1
+  {
+    printf '%s\n' "$JSON" \
+      | grep -Eo '"browser_download_url":[[:space:]]*"[^"]+"' \
+      | sed -E 's/.*"browser_download_url":[[:space:]]*"([^"]+)"/\1/' \
+      | grep -E "$pattern" \
+      | head -n 1
+  } || true
 }
 
 TMP_DIR="$(mktemp -d)"

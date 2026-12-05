@@ -20,7 +20,7 @@ import (
 	"github.com/maxout/engine/internal/storage"
 )
 
-const version = "0.1.0"
+const version = "0.1.5"
 
 func main() {
 	var (

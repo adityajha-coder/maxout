@@ -8,7 +8,7 @@ Welcome to **MaxOut** — a local-first desktop HTTP load testing and breaking-p
 
 ## Table of Contents
 
-[App Layout & Navigation](#app-layout--navigation) • [Request Bar & Controls](#request-bar--controls) • [Dynamic Templates](#dynamic-templates) • [Load Patterns](#load-patterns-pattern-tab) • [Headers, Body & Limits](#headers-body--limits) • [Reading Results](#reading-results-summary-charts-status-codes) • [History & Settings](#history--settings) • [Practice with Demo Server](#practice-with-the-included-demo-server)
+[App Layout & Navigation](#app-layout--navigation) • [Request Bar & Controls](#request-bar--controls) • [Dynamic Templates](#dynamic-templates) • [Load Patterns](#load-patterns-pattern-tab) • [Headers, Body & Limits](#headers-body--limits) • [Reading Results](#reading-results-summary-charts-status-codes) • [History & Settings](#history--settings)
 
 ---
 
@@ -43,12 +43,12 @@ At the top of the **New Test** workbench:
 | Control / Label | What it does |
 |---|---|
 | **Tabs (`+`, `×`)** | Open multiple draft or saved test configurations side by side, switch cleanly, or close tabs you no longer need. |
-| **`Tests / <name>`** | Click the inline name to rename the current test (synced with its tab label). |
+| **`Tests / <name>`** | Click the inline name to rename the current test (synced with its tab label); press `Enter` or click **Save** to persist renames on executed runs in **History**. |
 | **`Local` / `Deployed`** | Automatically detects whether your target URL is a local/private host (`localhost`, `127.0.0.1`, LAN IP) or an external server. If `Warn on non-local hosts` is enabled, starting a test against an external target prompts a quick safety confirmation. |
 | **`Method` & URL** | Pick `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, or `HEAD` and enter the `http://` or `https://` target URL. |
 | **`Probe`** | Sends **1 single HTTP request** before running load so you can confirm the server is reachable, check the negotiated protocol (`HTTP/1.1` / `HTTP/2.0`), see the HTTP status code, and inspect baseline single-request latency. |
 | **`Start test` / `Stop`** | Starts open-loop load generation against your target, or stops a live run early while saving all telemetry captured up to that moment. |
-| **`Save`** | Persists the active tab's configuration locally. |
+| **`Save`** | Persists the active tab's configuration locally, and updates the run's name in **History** if the tab is linked to an executed run. |
 
 > **Tip**: Always click **Probe** first when targeting a new server or port — it catches wrong paths, closed ports, TLS issues, or missing auth headers in 1 request.
 
@@ -145,5 +145,3 @@ Every finished, stopped, or active run is persisted locally in SQLite. From **Hi
 - **Appearance**: Switch `Theme` (`Light` / `Dark` / `System`) or enable `Reduce motion`.
 - **Tests**: Configure `Confirm before stopping a test`, `Warn on non-local hosts`, `Default duration (s)`, and `Default max concurrency` applied to new draft tabs.
 - **Engine**: View live connection status (`Connected` / `Offline`), manually re-run `/health`, inspect local `Base URL`, and check the active engine version.
-
----

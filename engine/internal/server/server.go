@@ -39,7 +39,7 @@ type Server struct {
 // New constructs a Server wired to mgr with auth and CORS middleware.
 func New(mgr *runner.Manager, opts Options) *Server {
 	if opts.Version == "" {
-		opts.Version = "0.1.0"
+		opts.Version = "0.1.5"
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)

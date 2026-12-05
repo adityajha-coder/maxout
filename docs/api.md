@@ -66,7 +66,7 @@ Response (`200 ProbeResult`):
   "protocol": "HTTP/2.0"
 }
 ```
-On transport failure, `ok` is `false` with `err_kind` (`"timeout" | "connection" | "dns" | "other"`) and `error`.
+On transport failure, `ok` is `false` with `err_kind` (`"timeout" | "connection" | "dns" | "canceled" | "other"`) and `error`. Canceled requests aborted by stopping a load run are excluded from `Snapshot` and `Summary` metrics.
 
 ---
 

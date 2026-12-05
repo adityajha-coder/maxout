@@ -164,8 +164,10 @@ curl -fsSL https://raw.githubusercontent.com/adityajha-coder/maxout/main/scripts
 git clone https://github.com/adityajha-coder/maxout.git
 cd maxout
 
-# 1. Build the Go engine binary
+# 1. Build the Go engine binary (macOS / Linux / Git Bash)
 ./scripts/build-engine.sh
+# Or on Windows PowerShell:
+# cd engine; $env:CGO_ENABLED='0'; go build -ldflags="-s -w" -o "../desktop/src-tauri/binaries/engine-x86_64-pc-windows-msvc.exe" ./cmd/maxout-server; cd ..
 
 # 2. Install frontend deps and launch Tauri
 cd desktop

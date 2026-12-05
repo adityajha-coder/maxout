@@ -8,7 +8,7 @@ $Headers = @{ "User-Agent" = "maxout-installer" }
 try {
   $Release = Invoke-RestMethod -Uri $ApiUrl -Headers $Headers
 } catch {
-  Write-Error "No published release found yet at https://github.com/$Repo/releases. Push a tag (e.g. v0.1.0) or trigger the Release workflow first."
+  Write-Error "No published release found yet at https://github.com/$Repo/releases. Push a release tag (e.g. v0.1.5) to publish a release."
   exit 1
 }
 
