@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +31,7 @@ type RunStore interface {
 	SaveRun(ctx context.Context, run api.RunDetails) error
 	GetRun(ctx context.Context, id string) (api.RunDetails, bool, error)
 	ListRuns(ctx context.Context) ([]api.RunListItem, error)
+	RenameRun(ctx context.Context, id, name string) (bool, error)
 	DeleteRun(ctx context.Context, id string) (bool, error)
 }
 
@@ -253,6 +255,47 @@ func (m *Manager) Get(id string) (api.RunDetails, error) {
 		}
 		if found {
 			return details, nil
+		}
+	}
+	return api.RunDetails{}, ErrRunNotFound
+}
+
+// Rename updates a run's display name in memory and persisted storage.
+func (m *Manager) Rename(ctx context.Context, id, name string) (api.RunDetails, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return api.RunDetails{}, fmt.Errorf("name must not be empty")
+	}
+
+	m.mu.Lock()
+	mr, ok := m.runs[id]
+	if ok {
+		mr.config.Name = trimmed
+		details := detailsFromManaged(mr)
+		m.mu.Unlock()
+
+		if m.opts.Store != nil {
+			if _, err := m.opts.Store.RenameRun(ctx, id, trimmed); err != nil {
+				return api.RunDetails{}, err
+			}
+		}
+		return details, nil
+	}
+	m.mu.Unlock()
+
+	if m.opts.Store != nil {
+		updated, err := m.opts.Store.RenameRun(ctx, id, trimmed)
+		if err != nil {
+			return api.RunDetails{}, err
+		}
+		if updated {
+			details, found, err := m.opts.Store.GetRun(ctx, id)
+			if err != nil {
+				return api.RunDetails{}, err
+			}
+			if found {
+				return details, nil
+			}
 		}
 	}
 	return api.RunDetails{}, ErrRunNotFound

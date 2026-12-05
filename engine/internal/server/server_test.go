@@ -434,9 +434,27 @@ func TestPersistedRunsAcrossRestart(t *testing.T) {
 	}
 	defer func() { _ = store2.Close() }()
 
+	// Verify GET /runs after restart, then rename and delete persisted run.
 	mgr2 := runner.NewManager(runner.ManagerOptions{Store: store2})
 	defer func() { _ = mgr2.Shutdown(context.Background()) }()
 	h2 := New(mgr2, Options{Token: "tok"}).Handler()
+
+	patchEmpty := doReq(h2, http.MethodPatch, "/runs/"+created.ID, "tok", api.RenameRunRequest{Name: "   "})
+	if patchEmpty.Code != http.StatusBadRequest {
+		t.Fatalf("PATCH empty name status = %d, want 400", patchEmpty.Code)
+	}
+
+	patchRec := doReq(h2, http.MethodPatch, "/runs/"+created.ID, "tok", api.RenameRunRequest{Name: "  Checkout Burst  "})
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("PATCH /runs/{id} status = %d, want 200: %s", patchRec.Code, patchRec.Body.String())
+	}
+	var renamed api.RunDetails
+	if err := json.Unmarshal(patchRec.Body.Bytes(), &renamed); err != nil {
+		t.Fatalf("decode renamed details: %v", err)
+	}
+	if renamed.Name != "Checkout Burst" || renamed.Config.Name != "Checkout Burst" {
+		t.Fatalf("expected renamed run details, got name=%q config.name=%q", renamed.Name, renamed.Config.Name)
+	}
 
 	listRec := doReq(h2, http.MethodGet, "/runs", "tok", nil)
 	if listRec.Code != http.StatusOK {
@@ -446,8 +464,8 @@ func TestPersistedRunsAcrossRestart(t *testing.T) {
 	if err := json.Unmarshal(listRec.Body.Bytes(), &list); err != nil {
 		t.Fatalf("decode list: %v", err)
 	}
-	if len(list) != 1 || list[0].ID != created.ID || list[0].Status != api.StatusCompleted {
-		t.Fatalf("expected persisted run in list, got %+v", list)
+	if len(list) != 1 || list[0].ID != created.ID || list[0].Status != api.StatusCompleted || list[0].Name != "Checkout Burst" {
+		t.Fatalf("expected renamed persisted run in list, got %+v", list)
 	}
 
 	// Delete persisted run after restart.

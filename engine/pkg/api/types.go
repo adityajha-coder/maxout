@@ -200,6 +200,11 @@ type CreateRunResponse struct {
 	ID string `json:"id"`
 }
 
+// RenameRunRequest is accepted by PATCH /runs/{id}.
+type RenameRunRequest struct {
+	Name string `json:"name"`
+}
+
 // RunListItem represents a run entry returned by GET /runs.
 type RunListItem struct {
 	ID         string     `json:"id"`

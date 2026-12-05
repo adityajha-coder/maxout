@@ -3,7 +3,7 @@
 Base URL: `http://127.0.0.1:<port>`  
 Auth: every request must send `Authorization: Bearer <token>`. Missing or invalid tokens return `401 Unauthorized`.  
 Content type: `application/json` (SSE stream uses `text/event-stream`).  
-CORS: `Access-Control-Allow-Origin: *`, allowing `GET, POST, DELETE, OPTIONS` and `Authorization, Content-Type, Accept` headers.
+CORS: `Access-Control-Allow-Origin: *`, allowing `GET, POST, PATCH, DELETE, OPTIONS` and `Authorization, Content-Type, Accept` headers.
 
 ---
 
@@ -40,6 +40,7 @@ maxout-server --port 8787 --token dev
 | `POST` | `/runs` | Validates `RunConfig`, starts a run -> `201 {"id":"..."}` |
 | `GET` | `/runs` | Lists past and active runs (`RunListItem[]`) |
 | `GET` | `/runs/{id}` | Full run details (`RunDetails`: config, status, optional summary/error) |
+| `PATCH` | `/runs/{id}` | Updates a run's saved name (`{"name":"..."}`) -> `200 RunDetails` |
 | `GET` | `/runs/{id}/stream` | SSE stream of live `snapshot`, `step`, `done`, and `error` events |
 | `DELETE` | `/runs/{id}` | Stops an active run (`200 {"id":"...","status":"stopped"}`) or deletes a finished run (`204 No Content`) |
 

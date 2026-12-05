@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Loader2Icon, PlusIcon, XIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
@@ -220,6 +220,7 @@ function WorkbenchTabBar({ tabs, activeTabId, onSelectTab, onAddTab, onCloseTab 
 
 export function TestWorkbench({ routeRunId }) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
   const tabs = useWorkbenchStore((s) => s.tabs);
   const activeTabId = useWorkbenchStore((s) => s.activeTabId);
@@ -401,9 +402,30 @@ export function TestWorkbench({ routeRunId }) {
     setConfigTab('pattern');
   };
 
-  const handleSave = () => {
+  const renameMutation = useMutation({
+    mutationFn: ({ id, name }) => api.renameRun(id, name),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['run', updated.id], updated);
+      queryClient.invalidateQueries({ queryKey: ['runs'] });
+    },
+  });
+
+  const handleSave = async () => {
     const values = form.getValues();
-    saveTab(activeTab.id, values);
+    const tabId = activeTabRef.current.id;
+    saveTab(tabId, values);
+
+    const runId = routeRunId ?? activeTabRef.current.runId;
+    const trimmedName = values.name?.trim();
+    if (runId && trimmedName) {
+      try {
+        await renameMutation.mutateAsync({ id: runId, name: trimmedName });
+      } catch (error) {
+        toast.error(error?.message ?? 'Failed to save test name');
+        return;
+      }
+    }
+
     toast.success('Test saved');
   };
 
@@ -491,6 +513,13 @@ export function TestWorkbench({ routeRunId }) {
                           displayName === 'Untitled test' ? 'Untitled test' : displayName
                         }
                         disabled={isActive}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault();
+                            void handleSave();
+                            event.currentTarget.blur();
+                          }
+                        }}
                         className="min-w-[140px] rounded px-1.5 py-0.5 text-xs font-medium text-foreground placeholder:text-muted-foreground hover:bg-muted/50 focus:bg-background focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-70"
                         {...field}
                       />
@@ -606,7 +635,7 @@ export function TestWorkbench({ routeRunId }) {
                     type="button"
                     variant="outline"
                     onClick={handleSave}
-                    disabled={isActive}
+                    disabled={isActive || renameMutation.isPending}
                     className="h-9 px-4"
                   >
                     Save

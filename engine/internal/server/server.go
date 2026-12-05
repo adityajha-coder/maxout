@@ -64,6 +64,7 @@ func New(mgr *runner.Manager, opts Options) *Server {
 	r.Post("/runs", s.handleCreateRun)
 	r.Get("/runs", s.handleListRuns)
 	r.Get("/runs/{id}", s.handleGetRun)
+	r.Patch("/runs/{id}", s.handleRenameRun)
 	r.Delete("/runs/{id}", s.handleDeleteRun)
 	r.Get("/runs/{id}/stream", s.handleStreamRun)
 
@@ -129,6 +130,31 @@ func (s *Server) handleListRuns(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	details, err := s.mgr.Get(id)
+	if err != nil {
+		if errors.Is(err, runner.ErrRunNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "run not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, details)
+}
+
+func (s *Server) handleRenameRun(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req api.RenameRunRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "invalid request body")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "invalid_config", "name must not be empty")
+		return
+	}
+
+	details, err := s.mgr.Rename(r.Context(), id, name)
 	if err != nil {
 		if errors.Is(err, runner.ErrRunNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "run not found")
@@ -230,7 +256,7 @@ func writeSSE(w io.Writer, flusher http.Flusher, event string, data any) error {
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept")
 
 		if r.Method == http.MethodOptions {

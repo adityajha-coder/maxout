@@ -49,7 +49,7 @@ MaxOut lets you stress-test APIs both **locally during development** and **after
     </td>
     <td valign="top">
       <strong>1. Workbench &amp; Load Profile</strong><br /><br />
-      Multi-tab request workbench with HTTP method/URL bar, <strong>Probe</strong>, <strong>Start test</strong>, <strong>Save</strong>, pattern selector, <strong>Healthy SLA / Until crash</strong> toggle, and live SVG load profile preview.
+      Multi-tab request workbench with HTTP method/URL bar, <strong>Probe</strong>, <strong>Start test</strong>, <strong>Save</strong>, pattern selector, <strong>Healthy SLA / Until crash</strong> toggle.
     </td>
   </tr>
   <tr>

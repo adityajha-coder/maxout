@@ -308,6 +308,52 @@ func (s *SQLiteStore) DeleteRun(ctx context.Context, id string) (bool, error) {
 	return n > 0, nil
 }
 
+// RenameRun updates a persisted run's name in both metadata and stored config JSON.
+func (s *SQLiteStore) RenameRun(ctx context.Context, id, name string) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin rename tx %q: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var cfgJSON string
+	err = tx.QueryRowContext(ctx, `SELECT config_json FROM runs WHERE id = ?;`, id).Scan(&cfgJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("query config for rename %q: %w", id, err)
+	}
+
+	var cfg api.RunConfig
+	if err := json.Unmarshal([]byte(cfgJSON), &cfg); err != nil {
+		return false, fmt.Errorf("unmarshal config for rename %q: %w", id, err)
+	}
+	cfg.Name = name
+	updatedCfg, err := json.Marshal(cfg)
+	if err != nil {
+		return false, fmt.Errorf("marshal config for rename %q: %w", id, err)
+	}
+
+	res, err := tx.ExecContext(ctx,
+		`UPDATE runs SET name = ?, config_json = ? WHERE id = ?;`,
+		name,
+		string(updatedCfg),
+		id,
+	)
+	if err != nil {
+		return false, fmt.Errorf("rename run %q: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit rename %q: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("rows affected for rename %q: %w", id, err)
+	}
+	return n > 0, nil
+}
+
 const redactedMask = "••••••••"
 
 func redactConfigSecrets(cfg api.RunConfig) api.RunConfig {

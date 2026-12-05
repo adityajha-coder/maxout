@@ -145,6 +145,10 @@ export const api = {
   /** GET /runs/{id} */
   getRun: (id, { signal } = {}) => request(runPath(id), { schema: runDetailsSchema, signal }),
 
+  /** PATCH /runs/{id}. Updates a run's saved display name. */
+  renameRun: (id, name) =>
+    request(runPath(id), { method: 'PATCH', body: { name }, schema: runDetailsSchema }),
+
   /**
    * GET /runs/{id}/stream. Resolves with the raw SSE `Response` (no timeout);
    * the caller reads `response.body` and cancels through `signal`.

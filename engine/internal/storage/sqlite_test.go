@@ -153,3 +153,40 @@ func TestSQLiteStoreRedactsSensitiveHeaders(t *testing.T) {
 		t.Fatalf("Content-Type = %q, want application/json", got.Config.Target.Headers["Content-Type"])
 	}
 }
+
+func TestSQLiteStoreRenameRun(t *testing.T) {
+	store, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	ctx := context.Background()
+	run := sampleRunDetails("rename-1", time.Now().UTC(), api.StatusCompleted)
+	if err := store.SaveRun(ctx, run); err != nil {
+		t.Fatalf("SaveRun() error = %v", err)
+	}
+
+	updated, err := store.RenameRun(ctx, "rename-1", "Renamed Test")
+	if err != nil || !updated {
+		t.Fatalf("RenameRun() updated=%v err=%v", updated, err)
+	}
+
+	got, found, err := store.GetRun(ctx, "rename-1")
+	if err != nil || !found {
+		t.Fatalf("GetRun() found=%v err=%v", found, err)
+	}
+	if got.Name != "Renamed Test" || got.Config.Name != "Renamed Test" {
+		t.Fatalf("expected renamed run and config, got name=%q config.name=%q", got.Name, got.Config.Name)
+	}
+
+	list, err := store.ListRuns(ctx)
+	if err != nil || len(list) != 1 || list[0].Name != "Renamed Test" {
+		t.Fatalf("expected renamed item in list, got %+v err=%v", list, err)
+	}
+
+	missing, err := store.RenameRun(ctx, "does-not-exist", "Other")
+	if err != nil || missing {
+		t.Fatalf("RenameRun(missing) = %v, %v", missing, err)
+	}
+}

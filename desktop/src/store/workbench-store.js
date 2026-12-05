@@ -152,7 +152,13 @@ export const useWorkbenchStore = create(
         }
 
         const active = state.tabs.find((t) => t.id === state.activeTabId);
-        if (active && !active.runId && !active.saved && !active.config?.target?.url?.trim()) {
+        if (
+          active &&
+          !active.runId &&
+          !active.saved &&
+          !active.config?.name?.trim() &&
+          !active.config?.target?.url?.trim()
+        ) {
           set((prev) => ({
             tabs: prev.tabs.map((tab) =>
               tab.id === active.id ? { ...tab, runId, config: config ?? tab.config } : tab,
@@ -184,7 +190,10 @@ export const useWorkbenchStore = create(
       applyTestDefaults: (defaults) =>
         set((state) => ({
           tabs: state.tabs.map((tab) =>
-            !tab.runId && !tab.saved && !tab.config?.target?.url?.trim()
+            !tab.runId &&
+            !tab.saved &&
+            !tab.config?.name?.trim() &&
+            !tab.config?.target?.url?.trim()
               ? { ...tab, config: { ...tab.config, ...defaults } }
               : tab,
           ),
